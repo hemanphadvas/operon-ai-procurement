@@ -1,72 +1,769 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException, Header, Response, Request
+from fastapi.responses import JSONResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
+from pydantic import BaseModel, Field, EmailStr
+from typing import List, Optional, Literal
 import uuid
-from datetime import datetime, timezone
-
+from datetime import datetime, timezone, timedelta
+import asyncio
+import httpx
+from emergentintegrations.llm.chat import LlmChat, UserMessage
+import resend
+import math
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-# MongoDB connection
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
 app = FastAPI()
-
-# Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
 
+LLM_API_KEY = os.environ.get('EMERGENT_LLM_KEY')
+RESEND_API_KEY = os.environ.get('RESEND_API_KEY')
+SENDER_EMAIL = os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev')
+resend.api_key = RESEND_API_KEY
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
+logger = logging.getLogger(__name__)
+
+# Pydantic Models
+class UserCreate(BaseModel):
+    email: EmailStr
+    name: str
+    picture: Optional[str] = None
+    role: Literal['buyer', 'supplier', 'admin']
+
+class User(BaseModel):
+    user_id: str
+    email: str
+    name: str
+    picture: Optional[str] = None
+    role: str
+    created_at: str
+
+class SessionCreate(BaseModel):
+    session_id: str
+
+class SessionResponse(BaseModel):
+    user: User
+    session_token: str
+
+class SupplierProfile(BaseModel):
+    user_id: str
+    categories: List[str]
+    location: str
+    rating: float = 0.0
+    capacity: int = 0
+    company_name: Optional[str] = None
+
+class SupplierProfileCreate(BaseModel):
+    categories: List[str]
+    location: str
+    capacity: int
+    company_name: Optional[str] = None
+
+class Contract(BaseModel):
+    contract_id: str
+    buyer_id: str
+    buyer_name: str
+    product: str
+    quantity: int
+    location: str
+    budget: float
+    timeline: str
+    status: str
+    created_at: str
+
+class ContractCreate(BaseModel):
+    product: str
+    quantity: int
+    location: str
+    budget: float
+    timeline: str
+
+class Bid(BaseModel):
+    bid_id: str
+    contract_id: str
+    supplier_id: str
+    supplier_name: str
+    amount: float
+    timeline: str
+    notes: str
+    status: str
+    created_at: str
+
+class BidCreate(BaseModel):
+    contract_id: str
+    amount: float
+    timeline: str
+    notes: str
+
+class Match(BaseModel):
+    match_id: str
+    contract_id: str
+    supplier_id: str
+    supplier_name: str
+    score: float
+    ai_recommendation: str
+    status: str
+    created_at: str
+
+class NotificationPreference(BaseModel):
+    user_id: str
+    mode: Literal['real-time', 'batch']
+
+class NotificationPreferenceUpdate(BaseModel):
+    mode: Literal['real-time', 'batch']
+
+class MatchUpdate(BaseModel):
+    status: Literal['validated', 'rejected']
+    admin_notes: Optional[str] = None
+
+class ContractReroute(BaseModel):
+    supplier_ids: List[str]
+    reason: str
+
+# Helper function to get user from session token
+async def get_user_from_token(authorization: Optional[str] = None, session_token: Optional[str] = None) -> User:
+    token = session_token or (authorization.replace('Bearer ', '') if authorization else None)
     
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-
-class StatusCheckCreate(BaseModel):
-    client_name: str
-
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
-async def root():
-    return {"message": "Hello World"}
-
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
+    if not token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
     
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
+    session_doc = await db.user_sessions.find_one({"session_token": token}, {"_id": 0})
+    if not session_doc:
+        raise HTTPException(status_code=401, detail="Invalid session")
     
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
+    expires_at = session_doc["expires_at"]
+    if isinstance(expires_at, str):
+        expires_at = datetime.fromisoformat(expires_at)
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < datetime.now(timezone.utc):
+        raise HTTPException(status_code=401, detail="Session expired")
+    
+    user_doc = await db.users.find_one({"user_id": session_doc["user_id"]}, {"_id": 0})
+    if not user_doc:
+        raise HTTPException(status_code=404, detail="User not found")
+    
+    # Convert datetime to string if needed
+    if isinstance(user_doc.get("created_at"), datetime):
+        user_doc["created_at"] = user_doc["created_at"].isoformat()
+    
+    return User(**user_doc)
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
+# Auth Endpoints
+@api_router.post("/auth/session", response_model=SessionResponse)
+async def create_session(session_create: SessionCreate, response: Response):
+    session_id = session_create.session_id
     
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
+    async with httpx.AsyncClient() as client:
+        try:
+            resp = await client.get(
+                "https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data",
+                headers={"X-Session-ID": session_id}
+            )
+            resp.raise_for_status()
+            session_data = resp.json()
+        except Exception as e:
+            logger.error(f"Failed to fetch session data: {str(e)}")
+            raise HTTPException(status_code=401, detail="Invalid session ID")
     
-    return status_checks
+    user_email = session_data.get("email")
+    user_name = session_data.get("name")
+    user_picture = session_data.get("picture")
+    emergent_session_token = session_data.get("session_token")
+    
+    user_doc = await db.users.find_one({"email": user_email}, {"_id": 0})
+    
+    if user_doc:
+        user_id = user_doc["user_id"]
+        await db.users.update_one(
+            {"user_id": user_id},
+            {"$set": {"name": user_name, "picture": user_picture}}
+        )
+    else:
+        user_id = f"user_{uuid.uuid4().hex[:12]}"
+        user_doc = {
+            "user_id": user_id,
+            "email": user_email,
+            "name": user_name,
+            "picture": user_picture,
+            "role": "buyer",
+            "created_at": datetime.now(timezone.utc).isoformat()
+        }
+        await db.users.insert_one(user_doc)
+        user_doc.pop("_id", None)
+    
+    session_token = f"session_{uuid.uuid4().hex}"
+    expires_at = datetime.now(timezone.utc) + timedelta(days=7)
+    
+    await db.user_sessions.insert_one({
+        "user_id": user_id,
+        "session_token": session_token,
+        "expires_at": expires_at.isoformat(),
+        "created_at": datetime.now(timezone.utc).isoformat()
+    })
+    
+    response.set_cookie(
+        key="session_token",
+        value=session_token,
+        httponly=True,
+        secure=True,
+        samesite="none",
+        max_age=7*24*60*60,
+        path="/"
+    )
+    
+    user_doc = await db.users.find_one({"user_id": user_id}, {"_id": 0})
+    
+    # Convert datetime to string if needed
+    if isinstance(user_doc.get("created_at"), datetime):
+        user_doc["created_at"] = user_doc["created_at"].isoformat()
+    
+    return {"user": User(**user_doc), "session_token": session_token}
 
-# Include the router in the main app
+@api_router.get("/auth/me", response_model=User)
+async def get_current_user(request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    return user
+
+@api_router.post("/auth/logout")
+async def logout(request: Request, response: Response, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    token = session_token or (authorization.replace('Bearer ', '') if authorization else None)
+    
+    if token:
+        await db.user_sessions.delete_one({"session_token": token})
+    
+    response.delete_cookie(key="session_token", path="/")
+    return {"message": "Logged out successfully"}
+
+@api_router.put("/auth/role")
+async def update_user_role(role: Literal['buyer', 'supplier', 'admin'], request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    await db.users.update_one({"user_id": user.user_id}, {"$set": {"role": role}})
+    
+    return {"message": "Role updated successfully"}
+
+# Supplier Profile Endpoints
+@api_router.post("/suppliers/profile", response_model=SupplierProfile)
+async def create_supplier_profile(profile: SupplierProfileCreate, request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    existing = await db.supplier_profiles.find_one({"user_id": user.user_id}, {"_id": 0})
+    if existing:
+        raise HTTPException(status_code=400, detail="Supplier profile already exists")
+    
+    profile_doc = {
+        "user_id": user.user_id,
+        "categories": profile.categories,
+        "location": profile.location,
+        "rating": 0.0,
+        "capacity": profile.capacity,
+        "company_name": profile.company_name
+    }
+    
+    await db.supplier_profiles.insert_one(profile_doc)
+    await db.users.update_one({"user_id": user.user_id}, {"$set": {"role": "supplier"}})
+    
+    return SupplierProfile(**profile_doc)
+
+@api_router.get("/suppliers/profile", response_model=SupplierProfile)
+async def get_supplier_profile(request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    profile = await db.supplier_profiles.find_one({"user_id": user.user_id}, {"_id": 0})
+    if not profile:
+        raise HTTPException(status_code=404, detail="Supplier profile not found")
+    
+    return SupplierProfile(**profile)
+
+@api_router.put("/suppliers/profile", response_model=SupplierProfile)
+async def update_supplier_profile(profile: SupplierProfileCreate, request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    await db.supplier_profiles.update_one(
+        {"user_id": user.user_id},
+        {"$set": profile.model_dump()}
+    )
+    
+    updated = await db.supplier_profiles.find_one({"user_id": user.user_id}, {"_id": 0})
+    return SupplierProfile(**updated)
+
+# Contract Endpoints
+@api_router.post("/contracts", response_model=Contract)
+async def create_contract(contract: ContractCreate, request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    contract_id = f"contract_{uuid.uuid4().hex[:12]}"
+    contract_doc = {
+        "contract_id": contract_id,
+        "buyer_id": user.user_id,
+        "buyer_name": user.name,
+        "product": contract.product,
+        "quantity": contract.quantity,
+        "location": contract.location,
+        "budget": contract.budget,
+        "timeline": contract.timeline,
+        "status": "posted",
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    
+    await db.contracts.insert_one(contract_doc)
+    
+    # Trigger AI matching
+    asyncio.create_task(match_suppliers_to_contract(contract_id))
+    
+    return Contract(**contract_doc)
+
+@api_router.get("/contracts", response_model=List[Contract])
+async def get_contracts(request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    if user.role == "buyer":
+        contracts = await db.contracts.find({"buyer_id": user.user_id}, {"_id": 0}).to_list(1000)
+    elif user.role == "admin":
+        contracts = await db.contracts.find({}, {"_id": 0}).to_list(1000)
+    else:
+        contracts = await db.contracts.find({}, {"_id": 0}).to_list(1000)
+    
+    return [Contract(**c) for c in contracts]
+
+@api_router.get("/contracts/{contract_id}", response_model=Contract)
+async def get_contract(contract_id: str, request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    contract = await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
+    if not contract:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    
+    return Contract(**contract)
+
+@api_router.put("/contracts/{contract_id}/status")
+async def update_contract_status(contract_id: str, status: Literal['posted', 'matched', 'bidding', 'awarded', 'completed'], request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    contract = await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
+    if not contract:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    
+    if user.role != "admin" and contract["buyer_id"] != user.user_id:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    await db.contracts.update_one({"contract_id": contract_id}, {"$set": {"status": status}})
+    
+    return {"message": "Contract status updated"}
+
+# Bid Endpoints
+@api_router.post("/bids", response_model=Bid)
+async def create_bid(bid: BidCreate, request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    if user.role != "supplier":
+        raise HTTPException(status_code=403, detail="Only suppliers can submit bids")
+    
+    contract = await db.contracts.find_one({"contract_id": bid.contract_id}, {"_id": 0})
+    if not contract:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    
+    bid_id = f"bid_{uuid.uuid4().hex[:12]}"
+    bid_doc = {
+        "bid_id": bid_id,
+        "contract_id": bid.contract_id,
+        "supplier_id": user.user_id,
+        "supplier_name": user.name,
+        "amount": bid.amount,
+        "timeline": bid.timeline,
+        "notes": bid.notes,
+        "status": "submitted",
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    
+    await db.bids.insert_one(bid_doc)
+    
+    # Update contract status to bidding
+    if contract["status"] == "matched":
+        await db.contracts.update_one({"contract_id": bid.contract_id}, {"$set": {"status": "bidding"}})
+    
+    # Notify buyer
+    asyncio.create_task(notify_new_bid(contract["buyer_id"], bid_id))
+    
+    return Bid(**bid_doc)
+
+@api_router.get("/bids", response_model=List[Bid])
+async def get_bids(contract_id: Optional[str] = None, request: Request = None, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    if contract_id:
+        bids = await db.bids.find({"contract_id": contract_id}, {"_id": 0}).to_list(1000)
+    elif user.role == "supplier":
+        bids = await db.bids.find({"supplier_id": user.user_id}, {"_id": 0}).to_list(1000)
+    else:
+        # Get bids for buyer's contracts
+        contracts = await db.contracts.find({"buyer_id": user.user_id}, {"_id": 0}).to_list(1000)
+        contract_ids = [c["contract_id"] for c in contracts]
+        bids = await db.bids.find({"contract_id": {"$in": contract_ids}}, {"_id": 0}).to_list(1000)
+    
+    return [Bid(**b) for b in bids]
+
+@api_router.get("/bids/ai-recommendations/{contract_id}")
+async def get_bid_recommendations(contract_id: str, request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    contract = await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
+    if not contract:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    
+    if user.user_id != contract["buyer_id"] and user.role != "admin":
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    bids = await db.bids.find({"contract_id": contract_id}, {"_id": 0}).to_list(1000)
+    
+    if not bids:
+        return {"recommendations": [], "analysis": "No bids submitted yet"}
+    
+    # Use LLM to analyze bids
+    try:
+        chat = LlmChat(
+            api_key=LLM_API_KEY,
+            session_id=f"bid_analysis_{contract_id}",
+            system_message="You are an AI procurement analyst. Analyze bids and provide recommendations based on price, timeline, and supplier reputation."
+        ).with_model("openai", "gpt-5.2")
+        
+        bid_summary = "\n".join([
+            f"Bid {i+1}: Supplier {b['supplier_name']}, Amount: ${b['amount']}, Timeline: {b['timeline']}, Notes: {b['notes']}"
+            for i, b in enumerate(bids)
+        ])
+        
+        prompt = f"""Contract: {contract['product']}, Budget: ${contract['budget']}, Timeline: {contract['timeline']}
+
+Bids received:
+{bid_summary}
+
+Provide a concise analysis and recommendation (2-3 sentences). Which bid offers the best value?"""
+        
+        message = UserMessage(text=prompt)
+        analysis = await chat.send_message(message)
+        
+        # Score bids
+        scored_bids = []
+        for bid in bids:
+            score = 0
+            # Price score (lower is better)
+            if bid["amount"] <= contract["budget"]:
+                price_ratio = bid["amount"] / contract["budget"]
+                score += (1 - price_ratio) * 50
+            
+            # Get supplier profile for rating
+            supplier = await db.supplier_profiles.find_one({"user_id": bid["supplier_id"]}, {"_id": 0})
+            if supplier:
+                score += supplier.get("rating", 0) * 10
+            
+            scored_bids.append({**bid, "score": round(score, 2)})
+        
+        scored_bids.sort(key=lambda x: x["score"], reverse=True)
+        
+        return {"recommendations": scored_bids, "analysis": analysis}
+    except Exception as e:
+        logger.error(f"AI analysis failed: {str(e)}")
+        return {"recommendations": bids, "analysis": "AI analysis unavailable"}
+
+# Matching Endpoints
+@api_router.get("/matches", response_model=List[Match])
+async def get_matches(request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    if user.role == "supplier":
+        matches = await db.matches.find({"supplier_id": user.user_id}, {"_id": 0}).to_list(1000)
+    elif user.role == "admin":
+        matches = await db.matches.find({}, {"_id": 0}).to_list(1000)
+    else:
+        # Buyer sees matches for their contracts
+        contracts = await db.contracts.find({"buyer_id": user.user_id}, {"_id": 0}).to_list(1000)
+        contract_ids = [c["contract_id"] for c in contracts]
+        matches = await db.matches.find({"contract_id": {"$in": contract_ids}}, {"_id": 0}).to_list(1000)
+    
+    return [Match(**m) for m in matches]
+
+@api_router.put("/matches/{match_id}", response_model=Match)
+async def update_match(match_id: str, update: MatchUpdate, request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can validate matches")
+    
+    await db.matches.update_one(
+        {"match_id": match_id},
+        {"$set": {"status": update.status, "admin_notes": update.admin_notes}}
+    )
+    
+    match = await db.matches.find_one({"match_id": match_id}, {"_id": 0})
+    
+    if update.status == "validated":
+        await db.contracts.update_one(
+            {"contract_id": match["contract_id"]},
+            {"$set": {"status": "matched"}}
+        )
+    
+    return Match(**match)
+
+@api_router.post("/contracts/{contract_id}/reroute")
+async def reroute_contract(contract_id: str, reroute: ContractReroute, request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Only admins can reroute contracts")
+    
+    contract = await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
+    if not contract:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    
+    # Create new matches
+    for supplier_id in reroute.supplier_ids:
+        match_id = f"match_{uuid.uuid4().hex[:12]}"
+        supplier = await db.users.find_one({"user_id": supplier_id}, {"_id": 0})
+        
+        match_doc = {
+            "match_id": match_id,
+            "contract_id": contract_id,
+            "supplier_id": supplier_id,
+            "supplier_name": supplier["name"] if supplier else "Unknown",
+            "score": 0,
+            "ai_recommendation": f"Manual reroute by admin: {reroute.reason}",
+            "status": "pending",
+            "created_at": datetime.now(timezone.utc).isoformat()
+        }
+        
+        await db.matches.insert_one(match_doc)
+        
+        # Notify supplier
+        asyncio.create_task(notify_new_match(supplier_id, contract_id))
+    
+    return {"message": f"Contract rerouted to {len(reroute.supplier_ids)} suppliers"}
+
+# Notification Endpoints
+@api_router.get("/notifications/preferences", response_model=NotificationPreference)
+async def get_notification_preferences(request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    pref = await db.notification_preferences.find_one({"user_id": user.user_id}, {"_id": 0})
+    
+    if not pref:
+        pref = {"user_id": user.user_id, "mode": "real-time"}
+        await db.notification_preferences.insert_one(pref)
+    
+    return NotificationPreference(**pref)
+
+@api_router.put("/notifications/preferences")
+async def update_notification_preferences(update: NotificationPreferenceUpdate, request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    await db.notification_preferences.update_one(
+        {"user_id": user.user_id},
+        {"$set": {"mode": update.mode}},
+        upsert=True
+    )
+    
+    return {"message": "Notification preferences updated"}
+
+# Helper Functions for AI Matching
+async def match_suppliers_to_contract(contract_id: str):
+    try:
+        contract = await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
+        if not contract:
+            return
+        
+        # Get all suppliers
+        suppliers = await db.supplier_profiles.find({}, {"_id": 0}).to_list(1000)
+        
+        matched_suppliers = []
+        
+        for supplier in suppliers:
+            score = 0
+            
+            # Category match
+            product_lower = contract["product"].lower()
+            if any(cat.lower() in product_lower or product_lower in cat.lower() for cat in supplier["categories"]):
+                score += 40
+            
+            # Location proximity (simple string match for MVP)
+            if supplier["location"].lower() == contract["location"].lower():
+                score += 30
+            elif supplier["location"].lower() in contract["location"].lower() or contract["location"].lower() in supplier["location"].lower():
+                score += 15
+            
+            # Rating
+            score += supplier.get("rating", 0) * 2
+            
+            # Capacity
+            if supplier.get("capacity", 0) >= contract["quantity"]:
+                score += 20
+            
+            if score >= 30:  # Threshold for matching
+                matched_suppliers.append({"supplier": supplier, "score": score})
+        
+        # Use LLM for additional recommendations
+        if matched_suppliers and LLM_API_KEY:
+            try:
+                chat = LlmChat(
+                    api_key=LLM_API_KEY,
+                    session_id=f"matching_{contract_id}",
+                    system_message="You are an AI procurement matching engine. Analyze contracts and suppliers to provide matching recommendations."
+                ).with_model("openai", "gpt-5.2")
+                
+                supplier_summary = "\n".join([
+                    f"Supplier: {s['supplier']['user_id']}, Categories: {', '.join(s['supplier']['categories'])}, Location: {s['supplier']['location']}, Rating: {s['supplier']['rating']}"
+                    for s in matched_suppliers[:5]
+                ])
+                
+                prompt = f"""Contract Requirements:
+Product: {contract['product']}
+Quantity: {contract['quantity']}
+Location: {contract['location']}
+Budget: ${contract['budget']}
+
+Matched Suppliers:
+{supplier_summary}
+
+Provide a brief recommendation for the top supplier match (1-2 sentences)."""
+                
+                message = UserMessage(text=prompt)
+                ai_recommendation = await chat.send_message(message)
+            except Exception as e:
+                logger.error(f"LLM matching failed: {str(e)}")
+                ai_recommendation = "Rule-based matching applied"
+        else:
+            ai_recommendation = "Rule-based matching applied"
+        
+        # Create match records
+        for item in matched_suppliers[:10]:  # Top 10 matches
+            match_id = f"match_{uuid.uuid4().hex[:12]}"
+            user = await db.users.find_one({"user_id": item["supplier"]["user_id"]}, {"_id": 0})
+            
+            match_doc = {
+                "match_id": match_id,
+                "contract_id": contract_id,
+                "supplier_id": item["supplier"]["user_id"],
+                "supplier_name": user["name"] if user else "Unknown",
+                "score": round(item["score"], 2),
+                "ai_recommendation": ai_recommendation,
+                "status": "pending",
+                "created_at": datetime.now(timezone.utc).isoformat()
+            }
+            
+            await db.matches.insert_one(match_doc)
+            
+            # Notify supplier
+            await notify_new_match(item["supplier"]["user_id"], contract_id)
+        
+    except Exception as e:
+        logger.error(f"Matching failed: {str(e)}")
+
+async def notify_new_match(supplier_id: str, contract_id: str):
+    try:
+        supplier = await db.users.find_one({"user_id": supplier_id}, {"_id": 0})
+        contract = await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
+        
+        if not supplier or not contract:
+            return
+        
+        pref = await db.notification_preferences.find_one({"user_id": supplier_id}, {"_id": 0})
+        mode = pref["mode"] if pref else "real-time"
+        
+        if mode == "real-time" and RESEND_API_KEY:
+            html_content = f"""
+            <html>
+                <body style="font-family: Arial, sans-serif; line-height: 1.6;">
+                    <h2 style="color: #002FA7;">New Contract Match!</h2>
+                    <p>Hello {supplier['name']},</p>
+                    <p>A new contract has been matched to your profile:</p>
+                    <ul>
+                        <li><strong>Product:</strong> {contract['product']}</li>
+                        <li><strong>Quantity:</strong> {contract['quantity']}</li>
+                        <li><strong>Location:</strong> {contract['location']}</li>
+                        <li><strong>Budget:</strong> ${contract['budget']}</li>
+                        <li><strong>Timeline:</strong> {contract['timeline']}</li>
+                    </ul>
+                    <p>Log in to your dashboard to submit a bid.</p>
+                </body>
+            </html>
+            """
+            
+            params = {
+                "from": SENDER_EMAIL,
+                "to": [supplier["email"]],
+                "subject": "New Contract Opportunity",
+                "html": html_content
+            }
+            
+            await asyncio.to_thread(resend.Emails.send, params)
+    except Exception as e:
+        logger.error(f"Notification failed: {str(e)}")
+
+async def notify_new_bid(buyer_id: str, bid_id: str):
+    try:
+        buyer = await db.users.find_one({"user_id": buyer_id}, {"_id": 0})
+        bid = await db.bids.find_one({"bid_id": bid_id}, {"_id": 0})
+        contract = await db.contracts.find_one({"contract_id": bid["contract_id"]}, {"_id": 0})
+        
+        if not buyer or not bid or not contract:
+            return
+        
+        if RESEND_API_KEY:
+            html_content = f"""
+            <html>
+                <body style="font-family: Arial, sans-serif; line-height: 1.6;">
+                    <h2 style="color: #002FA7;">New Bid Received!</h2>
+                    <p>Hello {buyer['name']},</p>
+                    <p>A new bid has been submitted for your contract:</p>
+                    <ul>
+                        <li><strong>Contract:</strong> {contract['product']}</li>
+                        <li><strong>Supplier:</strong> {bid['supplier_name']}</li>
+                        <li><strong>Bid Amount:</strong> ${bid['amount']}</li>
+                        <li><strong>Timeline:</strong> {bid['timeline']}</li>
+                    </ul>
+                    <p>Log in to your dashboard to review all bids.</p>
+                </body>
+            </html>
+            """
+            
+            params = {
+                "from": SENDER_EMAIL,
+                "to": [buyer["email"]],
+                "subject": f"New Bid for {contract['product']}",
+                "html": html_content
+            }
+            
+            await asyncio.to_thread(resend.Emails.send, params)
+    except Exception as e:
+        logger.error(f"Notification failed: {str(e)}")
+
 app.include_router(api_router)
 
 app.add_middleware(
@@ -77,12 +774,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Configure logging
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
-logger = logging.getLogger(__name__)
 
 @app.on_event("shutdown")
 async def shutdown_db_client():

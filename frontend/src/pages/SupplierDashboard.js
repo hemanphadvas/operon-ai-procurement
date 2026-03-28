@@ -1,0 +1,509 @@
+import React, { useState, useEffect } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
+import { SignOut, Package, Plus, Bell, BellSlash } from '@phosphor-icons/react';
+
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
+
+const SupplierDashboard = () => {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [user, setUser] = useState(location.state?.user || null);
+  const [loading, setLoading] = useState(!user);
+  const [matches, setMatches] = useState([]);
+  const [myBids, setMyBids] = useState([]);
+  const [hasProfile, setHasProfile] = useState(false);
+  const [showProfileForm, setShowProfileForm] = useState(false);
+  const [showBidForm, setShowBidForm] = useState(false);
+  const [selectedMatch, setSelectedMatch] = useState(null);
+  const [notificationMode, setNotificationMode] = useState('real-time');
+
+  const [profileData, setProfileData] = useState({
+    categories: '',
+    location: '',
+    capacity: '',
+    company_name: ''
+  });
+
+  const [bidData, setBidData] = useState({
+    amount: '',
+    timeline: '',
+    notes: ''
+  });
+
+  useEffect(() => {
+    if (!user) {
+      checkAuth();
+    } else {
+      loadSupplierData();
+    }
+  }, []);
+
+  const checkAuth = async () => {
+    try {
+      const response = await fetch(`${BACKEND_URL}/api/auth/me`, {
+        credentials: 'include'
+      });
+
+      if (!response.ok) {
+        navigate('/');
+        return;
+      }
+
+      const userData = await response.json();
+      setUser(userData);
+      setLoading(false);
+      loadSupplierData();
+    } catch (error) {
+      navigate('/');
+    }
+  };
+
+  const loadSupplierData = async () => {
+    try {
+      // Check if profile exists
+      const profileRes = await fetch(`${BACKEND_URL}/api/suppliers/profile`, {
+        credentials: 'include'
+      });
+
+      if (profileRes.ok) {
+        setHasProfile(true);
+        loadMatches();
+        loadBids();
+        loadNotificationPreferences();
+      } else {
+        setHasProfile(false);
+        setShowProfileForm(true);
+      }
+    } catch (error) {
+      console.error('Failed to load supplier data:', error);
+    }
+  };
+
+  const loadMatches = async () => {
+    try {
+      const response = await fetch(`${BACKEND_URL}/api/matches`, {
+        credentials: 'include'
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        setMatches(data);
+      }
+    } catch (error) {
+      console.error('Failed to load matches:', error);
+    }
+  };
+
+  const loadBids = async () => {
+    try {
+      const response = await fetch(`${BACKEND_URL}/api/bids`, {
+        credentials: 'include'
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        setMyBids(data);
+      }
+    } catch (error) {
+      console.error('Failed to load bids:', error);
+    }
+  };
+
+  const loadNotificationPreferences = async () => {
+    try {
+      const response = await fetch(`${BACKEND_URL}/api/notifications/preferences`, {
+        credentials: 'include'
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        setNotificationMode(data.mode);
+      }
+    } catch (error) {
+      console.error('Failed to load notification preferences:', error);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await fetch(`${BACKEND_URL}/api/auth/logout`, {
+        method: 'POST',
+        credentials: 'include'
+      });
+      navigate('/');
+    } catch (error) {
+      navigate('/');
+    }
+  };
+
+  const handleCreateProfile = async (e) => {
+    e.preventDefault();
+    try {
+      const response = await fetch(`${BACKEND_URL}/api/suppliers/profile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          categories: profileData.categories.split(',').map(c => c.trim()),
+          location: profileData.location,
+          capacity: parseInt(profileData.capacity),
+          company_name: profileData.company_name
+        })
+      });
+
+      if (response.ok) {
+        setHasProfile(true);
+        setShowProfileForm(false);
+        loadSupplierData();
+      }
+    } catch (error) {
+      console.error('Failed to create profile:', error);
+    }
+  };
+
+  const handleSubmitBid = async (e) => {
+    e.preventDefault();
+    try {
+      const response = await fetch(`${BACKEND_URL}/api/bids`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          contract_id: selectedMatch.contract_id,
+          amount: parseFloat(bidData.amount),
+          timeline: bidData.timeline,
+          notes: bidData.notes
+        })
+      });
+
+      if (response.ok) {
+        setShowBidForm(false);
+        setBidData({ amount: '', timeline: '', notes: '' });
+        setSelectedMatch(null);
+        loadBids();
+      }
+    } catch (error) {
+      console.error('Failed to submit bid:', error);
+    }
+  };
+
+  const toggleNotificationMode = async () => {
+    const newMode = notificationMode === 'real-time' ? 'batch' : 'real-time';
+    try {
+      const response = await fetch(`${BACKEND_URL}/api/notifications/preferences`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ mode: newMode })
+      });
+
+      if (response.ok) {
+        setNotificationMode(newMode);
+      }
+    } catch (error) {
+      console.error('Failed to update notification preferences:', error);
+    }
+  };
+
+  const startBid = (match) => {
+    setSelectedMatch(match);
+    setShowBidForm(true);
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-white">
+        <div className="animate-spin rounded-full h-12 w-12 border-4 border-[#002FA7] border-t-transparent"></div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#F8F9FA]">
+      {/* Header */}
+      <header className="bg-white border-b border-[#E4E4E7] sticky top-0 z-50">
+        <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <Package size={32} weight="bold" className="text-[#002FA7]" />
+            <h1 className="text-2xl font-bold text-[#002FA7]" style={{ fontFamily: 'Cabinet Grotesk, sans-serif' }}>
+              VendorLink Supplier
+            </h1>
+          </div>
+          <div className="flex items-center gap-4">
+            <button
+              data-testid="notification-toggle-button"
+              onClick={toggleNotificationMode}
+              className="flex items-center gap-2 px-4 py-2 border border-[#E4E4E7] hover:border-[#002FA7] rounded-sm transition-all"
+            >
+              {notificationMode === 'real-time' ? <Bell size={18} /> : <BellSlash size={18} />}
+              <span className="text-sm">{notificationMode === 'real-time' ? 'Real-time' : 'Batch'}</span>
+            </button>
+            <span className="text-sm text-[#52525B]">{user?.name}</span>
+            <button
+              data-testid="logout-button"
+              onClick={handleLogout}
+              className="flex items-center gap-2 px-4 py-2 border border-[#E4E4E7] hover:border-[#002FA7] rounded-sm transition-all"
+            >
+              <SignOut size={18} />
+              <span className="text-sm">Logout</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div className="max-w-7xl mx-auto px-6 py-8">
+        {/* Profile Form */}
+        {showProfileForm && (
+          <div className="bg-white border border-[#E4E4E7] rounded-sm p-8 mb-8">
+            <h2 className="text-2xl font-semibold mb-6" style={{ fontFamily: 'Cabinet Grotesk, sans-serif' }}>
+              Create Supplier Profile
+            </h2>
+            <form onSubmit={handleCreateProfile} className="space-y-4">
+              <div>
+                <label>Company Name</label>
+                <input
+                  data-testid="profile-company-input"
+                  type="text"
+                  value={profileData.company_name}
+                  onChange={(e) => setProfileData({ ...profileData, company_name: e.target.value })}
+                />
+              </div>
+              <div>
+                <label>Categories (comma-separated)</label>
+                <input
+                  data-testid="profile-categories-input"
+                  type="text"
+                  required
+                  placeholder="e.g., Steel, Electronics, Raw Materials"
+                  value={profileData.categories}
+                  onChange={(e) => setProfileData({ ...profileData, categories: e.target.value })}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label>Location</label>
+                  <input
+                    data-testid="profile-location-input"
+                    type="text"
+                    required
+                    value={profileData.location}
+                    onChange={(e) => setProfileData({ ...profileData, location: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label>Capacity (units)</label>
+                  <input
+                    data-testid="profile-capacity-input"
+                    type="number"
+                    required
+                    value={profileData.capacity}
+                    onChange={(e) => setProfileData({ ...profileData, capacity: e.target.value })}
+                  />
+                </div>
+              </div>
+              <button
+                data-testid="submit-profile-button"
+                type="submit"
+                className="bg-[#002FA7] text-white px-6 py-2 rounded-sm hover:bg-[#002585]"
+              >
+                Create Profile
+              </button>
+            </form>
+          </div>
+        )}
+
+        {hasProfile && (
+          <>
+            {/* Stats */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+              <div className="bg-white border border-[#E4E4E7] p-6 rounded-sm">
+                <div className="text-sm text-[#52525B] uppercase tracking-wider mb-2" style={{ letterSpacing: '0.1em' }}>
+                  Matched Contracts
+                </div>
+                <div className="text-3xl font-bold text-[#0A0A0A] mono">{matches.length}</div>
+              </div>
+              <div className="bg-white border border-[#E4E4E7] p-6 rounded-sm">
+                <div className="text-sm text-[#52525B] uppercase tracking-wider mb-2" style={{ letterSpacing: '0.1em' }}>
+                  Submitted Bids
+                </div>
+                <div className="text-3xl font-bold text-[#0A0A0A] mono">{myBids.length}</div>
+              </div>
+              <div className="bg-white border border-[#E4E4E7] p-6 rounded-sm">
+                <div className="text-sm text-[#52525B] uppercase tracking-wider mb-2" style={{ letterSpacing: '0.1em' }}>
+                  Pending Matches
+                </div>
+                <div className="text-3xl font-bold text-[#0A0A0A] mono">
+                  {matches.filter(m => m.status === 'pending').length}
+                </div>
+              </div>
+            </div>
+
+            {/* Matched Contracts */}
+            <div className="bg-white border border-[#E4E4E7] rounded-sm mb-8">
+              <div className="p-6 border-b border-[#E4E4E7]">
+                <h2 className="text-xl font-semibold" style={{ fontFamily: 'Cabinet Grotesk, sans-serif' }}>
+                  Matched Contracts
+                </h2>
+              </div>
+              <div className="overflow-x-auto">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Contract ID</th>
+                      <th>Product</th>
+                      <th className="number">Match Score</th>
+                      <th>AI Recommendation</th>
+                      <th>Status</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {matches.map((match) => (
+                      <tr key={match.match_id} data-testid={`match-row-${match.match_id}`}>
+                        <td className="mono text-xs">{match.contract_id}</td>
+                        <td>View Contract</td>
+                        <td className="number mono font-bold text-[#002FA7]">{match.score}</td>
+                        <td className="text-sm">{match.ai_recommendation}</td>
+                        <td>
+                          <span className={`badge badge-${match.status}`}>{match.status}</span>
+                        </td>
+                        <td>
+                          <button
+                            data-testid={`submit-bid-button-${match.match_id}`}
+                            onClick={() => startBid(match)}
+                            className="text-[#002FA7] hover:underline text-sm font-medium"
+                          >
+                            Submit Bid
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {matches.length === 0 && (
+                      <tr>
+                        <td colSpan="6" className="text-center py-12 text-[#52525B]">
+                          No matched contracts yet. Our AI will notify you when contracts match your profile.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Bid Form Modal */}
+            {showBidForm && selectedMatch && (
+              <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+                <div className="bg-white rounded-sm max-w-2xl w-full p-8 border border-[#E4E4E7]">
+                  <h2 className="text-2xl font-semibold mb-6" style={{ fontFamily: 'Cabinet Grotesk, sans-serif' }}>
+                    Submit Bid for Contract
+                  </h2>
+                  <form onSubmit={handleSubmitBid} className="space-y-4">
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <label>Bid Amount ($)</label>
+                        <input
+                          data-testid="bid-amount-input"
+                          type="number"
+                          step="0.01"
+                          required
+                          value={bidData.amount}
+                          onChange={(e) => setBidData({ ...bidData, amount: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <label>Timeline</label>
+                        <input
+                          data-testid="bid-timeline-input"
+                          type="text"
+                          required
+                          placeholder="e.g., 20 days"
+                          value={bidData.timeline}
+                          onChange={(e) => setBidData({ ...bidData, timeline: e.target.value })}
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label>Notes / Proposal</label>
+                      <textarea
+                        data-testid="bid-notes-input"
+                        rows="4"
+                        required
+                        value={bidData.notes}
+                        onChange={(e) => setBidData({ ...bidData, notes: e.target.value })}
+                      />
+                    </div>
+                    <div className="flex gap-3">
+                      <button
+                        data-testid="confirm-bid-button"
+                        type="submit"
+                        className="bg-[#002FA7] text-white px-6 py-2 rounded-sm hover:bg-[#002585]"
+                      >
+                        Submit Bid
+                      </button>
+                      <button
+                        data-testid="cancel-bid-button"
+                        type="button"
+                        onClick={() => {
+                          setShowBidForm(false);
+                          setSelectedMatch(null);
+                          setBidData({ amount: '', timeline: '', notes: '' });
+                        }}
+                        className="px-6 py-2 border border-[#E4E4E7] rounded-sm hover:border-[#002FA7]"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
+
+            {/* My Bids */}
+            <div className="bg-white border border-[#E4E4E7] rounded-sm">
+              <div className="p-6 border-b border-[#E4E4E7]">
+                <h2 className="text-xl font-semibold" style={{ fontFamily: 'Cabinet Grotesk, sans-serif' }}>
+                  My Bids
+                </h2>
+              </div>
+              <div className="overflow-x-auto">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Contract ID</th>
+                      <th className="number">Amount</th>
+                      <th>Timeline</th>
+                      <th>Notes</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {myBids.map((bid) => (
+                      <tr key={bid.bid_id} data-testid={`mybid-row-${bid.bid_id}`}>
+                        <td className="mono text-xs">{bid.contract_id}</td>
+                        <td className="number mono">${bid.amount.toLocaleString()}</td>
+                        <td>{bid.timeline}</td>
+                        <td className="text-sm">{bid.notes}</td>
+                        <td>
+                          <span className={`badge badge-${bid.status}`}>{bid.status}</span>
+                        </td>
+                      </tr>
+                    ))}
+                    {myBids.length === 0 && (
+                      <tr>
+                        <td colSpan="5" className="text-center py-12 text-[#52525B]">
+                          No bids submitted yet.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default SupplierDashboard;
