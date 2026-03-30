@@ -1,112 +1,137 @@
 {
   "theme_and_archetype": {
     "domain": "B2B Procurement Platform",
-    "theme": "light",
-    "archetype": "4 (Swiss & High-Contrast)",
-    "reasoning": "A data-heavy procurement platform requires extreme legibility, authority, and functional clarity. The Swiss archetype provides structural rigor without distraction, enabling buyers and suppliers to confidently parse dense bids, contracts, and AI matching algorithms."
-  },
-  "color_system": {
-    "primary": {
-      "DEFAULT": "#002FA7",
-      "hover": "#002585",
-      "foreground": "#FFFFFF"
-    },
-    "background": "#FFFFFF",
-    "surface": {
-      "DEFAULT": "#F8F9FA",
-      "hover": "#F1F3F5"
-    },
-    "border": {
-      "DEFAULT": "#E4E4E7",
-      "focus": "#002FA7"
-    },
-    "text": {
-      "primary": "#0A0A0A",
-      "secondary": "#52525B",
-      "muted": "#A1A1AA"
-    },
-    "status": {
-      "success": "#00A86B",
-      "warning": "#FFCC00",
-      "danger": "#FF2400",
-      "info": "#002FA7"
-    }
+    "theme": "Light & Dark Mode Supported",
+    "archetype": "Archetype 4 (Swiss & High-Contrast) - Adapted with User's Green Accent",
+    "reasoning": "Enterprise SaaS and dashboards demand authority, clarity, and function-first design. The Swiss & High-Contrast archetype ensures maximum legibility for dense data, while the specified green accent signals success, growth, and tech-forward procurement."
   },
   "typography": {
-    "heading_family": "Cabinet Grotesk, sans-serif",
-    "body_family": "Inter, sans-serif",
-    "mono_family": "JetBrains Mono, monospace",
-    "hierarchy": {
-      "h1": "text-4xl sm:text-5xl font-bold tracking-tight text-primary-text",
-      "h2": "text-2xl sm:text-3xl font-semibold tracking-tight text-primary-text",
-      "h3": "text-xl font-medium tracking-tight text-primary-text",
-      "body": "text-base font-normal leading-relaxed text-secondary-text",
-      "data": "font-mono text-sm tracking-tight text-primary-text"
+    "headings": {
+      "family": "Cabinet Grotesk",
+      "weights": ["600", "700"],
+      "tracking": "tracking-tight",
+      "usage": "H1 to H6. H1 max size text-4xl sm:text-5xl lg:text-6xl."
+    },
+    "body": {
+      "family": "Inter",
+      "weights": ["400", "500"],
+      "usage": "Standard paragraphs, labels, and dense content."
+    },
+    "mono": {
+      "family": "JetBrains Mono",
+      "weights": ["400", "500"],
+      "usage": "Data tables, KPI metrics, contract IDs, financial figures."
     },
     "rules": [
-      "Do not use Inter for headings.",
-      "Numeric data in tables (prices, quantities, contract IDs) must use mono_family.",
-      "Overlines should be uppercase, tiny, and wide-spaced (tracking-[0.2em])."
+      "No generic sans (Inter) for headings.",
+      "Overlines/Labels must be uppercase, tiny (text-xs), wide spacing (tracking-[0.2em]).",
+      "Tight line height (leading-none) for headers, loose (leading-relaxed) for body."
+    ]
+  },
+  "color_palette": {
+    "light": {
+      "background": "#FFFFFF",
+      "surface": "#F9FAFB",
+      "primary": "#10B981",
+      "primary_hover": "#059669",
+      "text": "#0A0A0A",
+      "muted": "#52525B",
+      "border": "#E4E4E7"
+    },
+    "dark": {
+      "background": "#0A0A0A",
+      "surface": "#171717",
+      "primary": "#10B981",
+      "primary_hover": "#34D399",
+      "text": "#FAFAFA",
+      "muted": "#A1A1AA",
+      "border": "#27272A"
+    },
+    "rules": [
+      "High contrast for readability.",
+      "Primary color (Green) used ONLY for CTAs, active states, and key data points (e.g., positive trends).",
+      "Tinted greys must be used; never pure #000000 or #808080. Base is slightly cool/slate.",
+      "Hover state color must be a lighter hue of ACTIVE state color."
     ]
   },
   "layout_and_spacing": {
-    "grid_system": "The Control Room Grid",
-    "spacing_scale": "Tailwind standard (p-4, p-6, p-8) with generous inner padding for cards.",
-    "dashboard_structure": "border-collapse style layout. Expose the skeleton with border-r and border-b on grid items.",
+    "grid_system": "MODE B: THE CONTROL Room Grid",
+    "spacing_scale": "p-1, p-2, p-4, p-6, p-8, p-12",
     "rules": [
-      "Mobile-first always.",
-      "Grid items must be direct children.",
-      "Containers with borders must have internal padding (p-6 or p-8)."
+      "Base Grid: grid-cols-1 md:grid-cols-3 lg:grid-cols-4 with gap-4 or gap-6.",
+      "Containers with borders must have internal padding (p-6 or p-8).",
+      "Every pixel must be utilized. Use h-full on children.",
+      "Mobile-First: Always start with grid-cols-1."
     ]
   },
-  "components": {
-    "cards": "Flat background (bg-white), 1px subtle border (border-zinc-200), no shadow by default. Hover adds shadow-sm and slightly darkens border.",
-    "tables": "Dense, highly structured. Left-aligned text, right-aligned numbers. Sticky headers.",
-    "buttons": "Sharp corners (rounded-none or rounded-sm). Solid primary for main CTA, subtle outline for secondary. Must have clear hover state.",
-    "badges": "Minimalist. 1px border with text matching status color (e.g., border-green-500 text-green-700), no heavy background fills.",
-    "navigation": "Solid white background, sticky top with z-50 and border-b. High contrast nav links."
+  "component_rules": {
+    "cards": "Cardless or sharp rectangular edges. Max 2px border-radius. 1px subtle border. No heavy shadows, rely on 1px borders to separate surfaces.",
+    "buttons": "Flat design, solid green for primary, ghost/outline for secondary. Hover state must explicitly set text and background color.",
+    "tables": "Dense. Header sticky, JetBrains Mono for numeric columns. Left-aligned text.",
+    "charts": "Recharts. Use monochromatic green gradients or solid green for primary data lines/bars. Avoid rainbow palettes.",
+    "forms": "Use Shadcn Form components. Input radius max 2px. Sharp, technical feel."
   },
-  "motion": {
-    "hover": "Fast transitions (150ms ease) for opacity or border color changes.",
-    "entrance": "Subtle fade-in and slide-up (translate-y-2) for dashboard widgets staggered.",
+  "visual_enhancers": {
+    "surfaces": "Grid Borders (Technical Look): Expose the skeleton. Use border-collapse style layout for data-heavy sections.",
+    "glassmorphism": "Avoid in data-heavy areas to prevent visual refraction. Use flat solid surfaces instead."
+  },
+  "motion_and_interaction": {
     "rules": [
-      "No bouncy or playful animations.",
+      "Minimalist animations. Micro-interactions for feedback.",
+      "Hover states on all interactive elements.",
+      "Transitions: transform 0.2s ease, opacity 0.2s ease.",
       "Respect prefers-reduced-motion."
     ]
   },
-  "icons_and_assets": {
-    "library": "@phosphor-icons/react",
-    "style": "Regular or Light weight for dashboard density. Duotone for empty states.",
-    "installation": "yarn add @phosphor-icons/react"
-  },
-  "media_urls": {
-    "logo": {
-      "url": "https://images.unsplash.com/photo-1729830375022-b0248100c501?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzMjV8MHwxfHNlYXJjaHwxfHxhYnN0cmFjdCUyMGdlb21ldHJpYyUyMGxvZ28lMjBibGFjayUyMHdoaXRlfGVufDB8fHx8MTc3NDcxMjI2Nnww&ixlib=rb-4.1.0&q=85",
-      "description": "Abstract geometric logo in black and white.",
-      "usage": "Use as the primary brand logo in header and auth pages."
-    },
-    "auth_background": {
-      "url": "https://images.pexels.com/photos/950241/pexels-photo-950241.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
-      "description": "Minimalist white architectural interior showcasing futuristic design.",
-      "usage": "Use as the background for the login/auth split screen (50% width on desktop)."
-    },
-    "dashboard_empty_state": {
-      "url": "https://images.pexels.com/photos/9716363/pexels-photo-9716363.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
-      "description": "Overhead shot of blue cargo containers.",
-      "usage": "Use as a decorative hero element or empty state background for the contracts/bidding section."
+  "media_and_icons": {
+    "icon_library": "Phosphor Icons (@phosphor-icons/react) for dense dashboards and technical precision.",
+    "image_urls": {
+      "avatars": [
+        {
+          "url": "https://images.unsplash.com/photo-1576558656222-ba66febe3dec?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjY2NzN8MHwxfHNlYXJjaHwyfHxwcm9mZXNzaW9uYWwlMjBidXNpbmVzcyUyMGhlYWRzaG90JTIwcG9ydHJhaXR8ZW58MHx8fHwxNzc0ODUxMjgxfDA&ixlib=rb-4.1.0&q=85",
+          "description": "Male professional headshot",
+          "category": "user_profile"
+        },
+        {
+          "url": "https://images.unsplash.com/photo-1689600944138-da3b150d9cb8?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjY2NzN8MHwxfHNlYXJjaHwxfHxwcm9mZXNzaW9uYWwlMjBidXNpbmVzcyUyMGhlYWRzaG90JTIwcG9ydHJhaXR8ZW58MHx8fHwxNzc0ODUxMjgxfDA&ixlib=rb-4.1.0&q=85",
+          "description": "Female professional headshot",
+          "category": "user_profile"
+        },
+        {
+          "url": "https://images.pexels.com/photos/4687575/pexels-photo-4687575.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+          "description": "Grayscale confident businessman",
+          "category": "user_profile"
+        }
+      ],
+      "company_logos": [
+        {
+          "url": "https://images.pexels.com/photos/30608593/pexels-photo-30608593.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+          "description": "Tech partner logo",
+          "category": "supplier_logo"
+        },
+        {
+          "url": "https://images.pexels.com/photos/7202944/pexels-photo-7202944.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+          "description": "Supplier brand logo",
+          "category": "supplier_logo"
+        }
+      ]
     }
   },
-  "testing_attributes": {
-    "rule": "All interactive and key informational elements MUST include a data-testid attribute.",
-    "format": "kebab-case, role-based (e.g., data-testid='contract-submit-button')"
+  "accessibility_and_testing": {
+    "contrast": "Minimum 4.5:1 for normal text, 3:1 for large text against adjacent colors.",
+    "testing": "All interactive and key informational elements MUST include a data-testid attribute (kebab-case, role-based)."
   },
   "instructions_to_main_agent": [
-    "Implement a light theme SaaS dashboard with an authoritative, high-contrast Swiss aesthetic.",
-    "Rely heavily on typography (Cabinet Grotesk) and structural grid lines to organize dense procurement data.",
-    "Do not use heavy shadows or round corners (> rounded-sm). Keep elements sharp and professional.",
-    "Use the provided media URLs exclusively. Do not use generic placeholders.",
-    "Ensure all data tables (contracts, bids, suppliers) have excellent contrast and use mono-spaced fonts for numerical data.",
-    "Implement testing attributes (data-testid) on every actionable element.",
-    "Do not use Shadcn 'Card' wrappers if they enforce soft shadows/rounded corners; override them to be flat and sharp-edged."
+    "Install and use Phosphor Icons: yarn add @phosphor-icons/react",
+    "Use Recharts or Shadcn Charts for Contract Activity and Bid Trends.",
+    "Use strict F-pattern layout with Left Sidebar Navigation.",
+    "Do NOT use 'Inter' for headings. Cabinet Grotesk is already configured in App.css, apply it properly.",
+    "Implement pure HTML+Tailwind for custom layouts if Shadcn is too rigid, but use Shadcn for select, dropdown, modals, tables.",
+    "Include Theme Toggle in the navigation or sidebar. Leverage next-themes for dark mode.",
+    "For the Vendor Invitation System, use a slide-out panel or a clean modal.",
+    "Data-testid is mandatory on buttons, links, inputs, and tabs.",
+    "Create dashboard views for both 'Buyer' and 'Supplier' showing relevant KPIs and data tables.",
+    "Use CSS Grid for the 'Control Room' layout style to ensure dense, scannable data visualization.",
+    "Note that files are .js/.jsx, so write components without TypeScript annotations."
   ]
 }
