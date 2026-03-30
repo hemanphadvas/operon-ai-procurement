@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, useLocation } from 'react-router-dom';
 import Login from './pages/Login';
 import AuthCallback from './pages/AuthCallback';
@@ -6,12 +6,17 @@ import BuyerDashboard from './pages/BuyerDashboard';
 import SupplierDashboard from './pages/SupplierDashboard';
 import AdminDashboard from './pages/AdminDashboard';
 import RoleSelection from './pages/RoleSelection';
+import CreateContract from './pages/CreateContract';
+import Settings from './pages/Settings';
+import Account from './pages/Account';
 import '@/App.css';
+
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 
 function AppRouter() {
   const location = useLocation();
   
-  // CRITICAL: Detect session_id synchronously during render to prevent race conditions
+  // CRITICAL: Detect session_id synchronously during render
   if (location.hash?.includes('session_id=')) {
     return <AuthCallback />;
   }
@@ -23,11 +28,21 @@ function AppRouter() {
       <Route path="/buyer" element={<BuyerDashboard />} />
       <Route path="/supplier" element={<SupplierDashboard />} />
       <Route path="/admin" element={<AdminDashboard />} />
+      <Route path="/create-contract" element={<CreateContract />} />
+      <Route path="/settings" element={<Settings />} />
+      <Route path="/account" element={<Account />} />
     </Routes>
   );
 }
 
 function App() {
+  const [theme, setTheme] = useState('light');
+
+  useEffect(() => {
+    // Apply theme to body
+    document.body.className = theme;
+  }, [theme]);
+
   return (
     <div className="App">
       <BrowserRouter>

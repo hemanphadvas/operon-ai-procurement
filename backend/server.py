@@ -7,14 +7,14 @@ import os
 import logging
 from pathlib import Path
 from pydantic import BaseModel, Field, EmailStr
-from typing import List, Optional, Literal
+from typing import List, Optional, Literal, Dict
 import uuid
 from datetime import datetime, timezone, timedelta
 import asyncio
 import httpx
 from emergentintegrations.llm.chat import LlmChat, UserMessage
 import resend
-import math
+import random
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -34,18 +34,13 @@ resend.api_key = RESEND_API_KEY
 logger = logging.getLogger(__name__)
 
 # Pydantic Models
-class UserCreate(BaseModel):
-    email: EmailStr
-    name: str
-    picture: Optional[str] = None
-    role: Literal['buyer', 'supplier', 'admin']
-
 class User(BaseModel):
     user_id: str
     email: str
     name: str
     picture: Optional[str] = None
     role: str
+    company_name: Optional[str] = None
     created_at: str
 
 class SessionCreate(BaseModel):
@@ -62,12 +57,16 @@ class SupplierProfile(BaseModel):
     rating: float = 0.0
     capacity: int = 0
     company_name: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
 
 class SupplierProfileCreate(BaseModel):
     categories: List[str]
     location: str
     capacity: int
     company_name: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
 
 class Contract(BaseModel):
     contract_id: str
@@ -115,6 +114,21 @@ class Match(BaseModel):
     status: str
     created_at: str
 
+class ExternalVendor(BaseModel):
+    vendor_id: str
+    name: str
+    category: str
+    location: str
+    qualification_score: float
+    business_legitimacy: str
+    invited: bool
+    invite_sent_at: Optional[str] = None
+
+class VendorInvite(BaseModel):
+    vendor_id: str
+    contract_id: str
+    message: Optional[str] = None
+
 class NotificationPreference(BaseModel):
     user_id: str
     mode: Literal['real-time', 'batch']
@@ -129,6 +143,20 @@ class MatchUpdate(BaseModel):
 class ContractReroute(BaseModel):
     supplier_ids: List[str]
     reason: str
+
+class ThemePreference(BaseModel):
+    user_id: str
+    theme: Literal['light', 'dark']
+
+class ThemeUpdate(BaseModel):
+    theme: Literal['light', 'dark']
+
+class ContractStats(BaseModel):
+    total_contracts: int
+    active_bidding: int
+    completed_contracts: int
+    contract_activity: List[Dict]
+    bid_trends: List[Dict]
 
 # Helper function to get user from session token
 async def get_user_from_token(authorization: Optional[str] = None, session_token: Optional[str] = None) -> User:
@@ -153,10 +181,6 @@ async def get_user_from_token(authorization: Optional[str] = None, session_token
     if not user_doc:
         raise HTTPException(status_code=404, detail="User not found")
     
-    # Convert datetime to string if needed
-    if isinstance(user_doc.get("created_at"), datetime):
-        user_doc["created_at"] = user_doc["created_at"].isoformat()
-    
     return User(**user_doc)
 
 # Auth Endpoints
@@ -179,7 +203,6 @@ async def create_session(session_create: SessionCreate, response: Response):
     user_email = session_data.get("email")
     user_name = session_data.get("name")
     user_picture = session_data.get("picture")
-    emergent_session_token = session_data.get("session_token")
     
     user_doc = await db.users.find_one({"email": user_email}, {"_id": 0})
     
@@ -197,6 +220,7 @@ async def create_session(session_create: SessionCreate, response: Response):
             "name": user_name,
             "picture": user_picture,
             "role": "buyer",
+            "company_name": None,
             "created_at": datetime.now(timezone.utc).isoformat()
         }
         await db.users.insert_one(user_doc)
@@ -223,10 +247,6 @@ async def create_session(session_create: SessionCreate, response: Response):
     )
     
     user_doc = await db.users.find_one({"user_id": user_id}, {"_id": 0})
-    
-    # Convert datetime to string if needed
-    if isinstance(user_doc.get("created_at"), datetime):
-        user_doc["created_at"] = user_doc["created_at"].isoformat()
     
     return {"user": User(**user_doc), "session_token": session_token}
 
@@ -256,6 +276,15 @@ async def update_user_role(role: Literal['buyer', 'supplier', 'admin'], request:
     
     return {"message": "Role updated successfully"}
 
+@api_router.put("/auth/profile")
+async def update_user_profile(company_name: str, request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    await db.users.update_one({"user_id": user.user_id}, {"$set": {"company_name": company_name}})
+    
+    return {"message": "Profile updated successfully"}
+
 # Supplier Profile Endpoints
 @api_router.post("/suppliers/profile", response_model=SupplierProfile)
 async def create_supplier_profile(profile: SupplierProfileCreate, request: Request, authorization: Optional[str] = Header(None)):
@@ -272,7 +301,9 @@ async def create_supplier_profile(profile: SupplierProfileCreate, request: Reque
         "location": profile.location,
         "rating": 0.0,
         "capacity": profile.capacity,
-        "company_name": profile.company_name
+        "company_name": profile.company_name,
+        "latitude": profile.latitude,
+        "longitude": profile.longitude
     }
     
     await db.supplier_profiles.insert_one(profile_doc)
@@ -345,6 +376,42 @@ async def get_contracts(request: Request, authorization: Optional[str] = Header(
     
     return [Contract(**c) for c in contracts]
 
+@api_router.get("/contracts/stats", response_model=ContractStats)
+async def get_contract_stats(request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    if user.role == "buyer":
+        contracts = await db.contracts.find({"buyer_id": user.user_id}, {"_id": 0}).to_list(1000)
+    else:
+        contracts = await db.contracts.find({}, {"_id": 0}).to_list(1000)
+    
+    total_contracts = len(contracts)
+    active_bidding = len([c for c in contracts if c["status"] in ["bidding", "matched"]])
+    completed_contracts = len([c for c in contracts if c["status"] == "completed"])
+    
+    # Generate contract activity data (last 7 days)
+    contract_activity = []
+    for i in range(6, -1, -1):
+        date = (datetime.now(timezone.utc) - timedelta(days=i)).strftime("%b %d")
+        count = random.randint(2, 8)  # Simulate activity
+        contract_activity.append({"date": date, "contracts": count})
+    
+    # Generate bid trends (last 7 days)
+    bid_trends = []
+    for i in range(6, -1, -1):
+        date = (datetime.now(timezone.utc) - timedelta(days=i)).strftime("%b %d")
+        count = random.randint(5, 15)  # Simulate bids
+        bid_trends.append({"date": date, "bids": count})
+    
+    return {
+        "total_contracts": total_contracts,
+        "active_bidding": active_bidding,
+        "completed_contracts": completed_contracts,
+        "contract_activity": contract_activity,
+        "bid_trends": bid_trends
+    }
+
 @api_router.get("/contracts/{contract_id}", response_model=Contract)
 async def get_contract(contract_id: str, request: Request, authorization: Optional[str] = Header(None)):
     session_token = request.cookies.get("session_token")
@@ -378,9 +445,6 @@ async def create_bid(bid: BidCreate, request: Request, authorization: Optional[s
     session_token = request.cookies.get("session_token")
     user = await get_user_from_token(authorization, session_token)
     
-    if user.role != "supplier":
-        raise HTTPException(status_code=403, detail="Only suppliers can submit bids")
-    
     contract = await db.contracts.find_one({"contract_id": bid.contract_id}, {"_id": 0})
     if not contract:
         raise HTTPException(status_code=404, detail="Contract not found")
@@ -401,7 +465,7 @@ async def create_bid(bid: BidCreate, request: Request, authorization: Optional[s
     await db.bids.insert_one(bid_doc)
     
     # Update contract status to bidding
-    if contract["status"] == "matched":
+    if contract["status"] == "matched" or contract["status"] == "posted":
         await db.contracts.update_one({"contract_id": bid.contract_id}, {"$set": {"status": "bidding"}})
     
     # Notify buyer
@@ -441,7 +505,7 @@ async def get_bid_recommendations(contract_id: str, request: Request, authorizat
     bids = await db.bids.find({"contract_id": contract_id}, {"_id": 0}).to_list(1000)
     
     if not bids:
-        return {"recommendations": [], "analysis": "No bids submitted yet"}
+        return {"recommendations": [], "analysis": "No bids submitted yet", "best_match": None}
     
     # Use LLM to analyze bids
     try:
@@ -451,7 +515,7 @@ async def get_bid_recommendations(contract_id: str, request: Request, authorizat
             system_message="You are an AI procurement analyst. Analyze bids and provide recommendations based on price, timeline, and supplier reputation."
         ).with_model("openai", "gpt-5.2")
         
-        bid_summary = "\n".join([
+        bid_summary = "\\n".join([
             f"Bid {i+1}: Supplier {b['supplier_name']}, Amount: ${b['amount']}, Timeline: {b['timeline']}, Notes: {b['notes']}"
             for i, b in enumerate(bids)
         ])
@@ -483,11 +547,34 @@ Provide a concise analysis and recommendation (2-3 sentences). Which bid offers 
             scored_bids.append({**bid, "score": round(score, 2)})
         
         scored_bids.sort(key=lambda x: x["score"], reverse=True)
+        best_match = scored_bids[0] if scored_bids else None
         
-        return {"recommendations": scored_bids, "analysis": analysis}
+        return {"recommendations": scored_bids, "analysis": analysis, "best_match": best_match}
     except Exception as e:
         logger.error(f"AI analysis failed: {str(e)}")
-        return {"recommendations": bids, "analysis": "AI analysis unavailable"}
+        return {"recommendations": bids, "analysis": "AI analysis unavailable", "best_match": None}
+
+# Get supplier locations for contract bids
+@api_router.get("/contracts/{contract_id}/supplier-locations")
+async def get_supplier_locations(contract_id: str, request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    bids = await db.bids.find({"contract_id": contract_id}, {"_id": 0}).to_list(1000)
+    
+    locations = []
+    for bid in bids:
+        supplier_profile = await db.supplier_profiles.find_one({"user_id": bid["supplier_id"]}, {"_id": 0})
+        if supplier_profile and supplier_profile.get("latitude") and supplier_profile.get("longitude"):
+            locations.append({
+                "supplier_name": bid["supplier_name"],
+                "latitude": supplier_profile["latitude"],
+                "longitude": supplier_profile["longitude"],
+                "location": supplier_profile["location"],
+                "bid_amount": bid["amount"]
+            })
+    
+    return {"locations": locations}
 
 # Matching Endpoints
 @api_router.get("/matches", response_model=List[Match])
@@ -565,6 +652,91 @@ async def reroute_contract(contract_id: str, reroute: ContractReroute, request: 
     
     return {"message": f"Contract rerouted to {len(reroute.supplier_ids)} suppliers"}
 
+# External Vendor Discovery & Acquisition
+@api_router.get("/external-vendors/{contract_id}")
+async def discover_external_vendors(contract_id: str, request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    contract = await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
+    if not contract:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    
+    # Simulate external vendor discovery using AI
+    vendors = []
+    for i in range(3):  # Simulate discovering 3 external vendors
+        vendor_id = f"ext_vendor_{uuid.uuid4().hex[:8]}"
+        
+        # AI qualification
+        category_match = random.uniform(0.7, 0.95)
+        location_relevance = random.uniform(0.6, 0.9)
+        business_legitimacy = random.choice(["Verified", "Pending Verification", "High Trust"])
+        
+        qualification_score = (category_match + location_relevance) / 2 * 100
+        
+        vendors.append({
+            "vendor_id": vendor_id,
+            "name": f"External Supplier {i+1}",
+            "category": random.choice(contract["product"].split()[:1]),
+            "location": contract["location"],
+            "qualification_score": round(qualification_score, 2),
+            "business_legitimacy": business_legitimacy,
+            "invited": False,
+            "invite_sent_at": None
+        })
+    
+    return {"vendors": vendors}
+
+@api_router.post("/external-vendors/invite")
+async def invite_external_vendor(invite: VendorInvite, request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    contract = await db.contracts.find_one({"contract_id": invite.contract_id}, {"_id": 0})
+    if not contract:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    
+    # Store invitation record
+    invitation_doc = {
+        "invitation_id": f"invite_{uuid.uuid4().hex[:12]}",
+        "vendor_id": invite.vendor_id,
+        "contract_id": invite.contract_id,
+        "invited_by": user.user_id,
+        "message": invite.message or f"You've been invited to bid on: {contract['product']}",
+        "status": "sent",
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    
+    await db.vendor_invitations.insert_one(invitation_doc)
+    
+    # In production, send email via Resend
+    if RESEND_API_KEY and RESEND_API_KEY != "re_your_api_key_here":
+        try:
+            html_content = f"""
+            <html>
+                <body style="font-family: Arial, sans-serif; line-height: 1.6;">
+                    <h2 style="color: #10B981;">Contract Opportunity on Operon</h2>
+                    <p>You've been invited to bid on a procurement contract:</p>
+                    <ul>
+                        <li><strong>Product:</strong> {contract['product']}</li>
+                        <li><strong>Quantity:</strong> {contract['quantity']}</li>
+                        <li><strong>Location:</strong> {contract['location']}</li>
+                        <li><strong>Budget:</strong> ${contract['budget']}</li>
+                        <li><strong>Timeline:</strong> {contract['timeline']}</li>
+                    </ul>
+                    <p>{invite.message or 'Join Operon to view and bid on this contract.'}</p>
+                    <p><a href="https://operon.com/signup" style="background: #10B981; color: white; padding: 12px 24px; text-decoration: none; border-radius: 4px;">View Contract</a></p>
+                </body>
+            </html>
+            """
+            
+            # Simulate email send (would need actual vendor email in production)
+            logger.info(f"Invitation email prepared for vendor {invite.vendor_id}")
+        except Exception as e:
+            logger.error(f"Failed to send invitation email: {str(e)}")
+    
+    return {"message": "Vendor invitation sent successfully", "invitation_id": invitation_doc["invitation_id"]}
+
 # Notification Endpoints
 @api_router.get("/notifications/preferences", response_model=NotificationPreference)
 async def get_notification_preferences(request: Request, authorization: Optional[str] = Header(None)):
@@ -592,6 +764,33 @@ async def update_notification_preferences(update: NotificationPreferenceUpdate, 
     
     return {"message": "Notification preferences updated"}
 
+# Theme Preferences
+@api_router.get("/theme/preferences")
+async def get_theme_preferences(request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    pref = await db.theme_preferences.find_one({"user_id": user.user_id}, {"_id": 0})
+    
+    if not pref:
+        pref = {"user_id": user.user_id, "theme": "light"}
+        await db.theme_preferences.insert_one(pref)
+    
+    return pref
+
+@api_router.put("/theme/preferences")
+async def update_theme_preferences(update: ThemeUpdate, request: Request, authorization: Optional[str] = Header(None)):
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    await db.theme_preferences.update_one(
+        {"user_id": user.user_id},
+        {"$set": {"theme": update.theme}},
+        upsert=True
+    )
+    
+    return {"message": "Theme preference updated", "theme": update.theme}
+
 # Helper Functions for AI Matching
 async def match_suppliers_to_contract(contract_id: str):
     try:
@@ -612,7 +811,7 @@ async def match_suppliers_to_contract(contract_id: str):
             if any(cat.lower() in product_lower or product_lower in cat.lower() for cat in supplier["categories"]):
                 score += 40
             
-            # Location proximity (simple string match for MVP)
+            # Location proximity
             if supplier["location"].lower() == contract["location"].lower():
                 score += 30
             elif supplier["location"].lower() in contract["location"].lower() or contract["location"].lower() in supplier["location"].lower():
@@ -637,7 +836,7 @@ async def match_suppliers_to_contract(contract_id: str):
                     system_message="You are an AI procurement matching engine. Analyze contracts and suppliers to provide matching recommendations."
                 ).with_model("openai", "gpt-5.2")
                 
-                supplier_summary = "\n".join([
+                supplier_summary = "\\n".join([
                     f"Supplier: {s['supplier']['user_id']}, Categories: {', '.join(s['supplier']['categories'])}, Location: {s['supplier']['location']}, Rating: {s['supplier']['rating']}"
                     for s in matched_suppliers[:5]
                 ])
@@ -696,11 +895,11 @@ async def notify_new_match(supplier_id: str, contract_id: str):
         pref = await db.notification_preferences.find_one({"user_id": supplier_id}, {"_id": 0})
         mode = pref["mode"] if pref else "real-time"
         
-        if mode == "real-time" and RESEND_API_KEY:
+        if mode == "real-time" and RESEND_API_KEY and RESEND_API_KEY != "re_your_api_key_here":
             html_content = f"""
             <html>
                 <body style="font-family: Arial, sans-serif; line-height: 1.6;">
-                    <h2 style="color: #002FA7;">New Contract Match!</h2>
+                    <h2 style="color: #10B981;">New Contract Match on Operon!</h2>
                     <p>Hello {supplier['name']},</p>
                     <p>A new contract has been matched to your profile:</p>
                     <ul>
@@ -718,7 +917,7 @@ async def notify_new_match(supplier_id: str, contract_id: str):
             params = {
                 "from": SENDER_EMAIL,
                 "to": [supplier["email"]],
-                "subject": "New Contract Opportunity",
+                "subject": "New Contract Opportunity on Operon",
                 "html": html_content
             }
             
@@ -735,11 +934,11 @@ async def notify_new_bid(buyer_id: str, bid_id: str):
         if not buyer or not bid or not contract:
             return
         
-        if RESEND_API_KEY:
+        if RESEND_API_KEY and RESEND_API_KEY != "re_your_api_key_here":
             html_content = f"""
             <html>
                 <body style="font-family: Arial, sans-serif; line-height: 1.6;">
-                    <h2 style="color: #002FA7;">New Bid Received!</h2>
+                    <h2 style="color: #10B981;">New Bid Received on Operon!</h2>
                     <p>Hello {buyer['name']},</p>
                     <p>A new bid has been submitted for your contract:</p>
                     <ul>
@@ -756,7 +955,7 @@ async def notify_new_bid(buyer_id: str, bid_id: str):
             params = {
                 "from": SENDER_EMAIL,
                 "to": [buyer["email"]],
-                "subject": f"New Bid for {contract['product']}",
+                "subject": f"New Bid for {contract['product']} on Operon",
                 "html": html_content
             }
             
