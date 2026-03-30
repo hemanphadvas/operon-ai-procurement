@@ -101,27 +101,27 @@ const BidsView = () => {
 
   if (loading) {
     return (
-      <div className=\"min-h-screen flex items-center justify-center\" style={{ backgroundColor: 'var(--background)' }}>
-        <div className=\"animate-spin rounded-full h-12 w-12 border-4 border-t-transparent\" style={{ borderColor: 'var(--primary)' }}></div>
+      <div className='min-h-screen flex items-center justify-center' style={{ backgroundColor: 'var(--background)' }}>
+        <div className='animate-spin rounded-full h-12 w-12 border-4 border-t-transparent' style={{ borderColor: 'var(--primary)' }}></div>
       </div>
     );
   }
 
   return (
     <DashboardLayout user={user} onLogout={handleLogout}>
-      <div className=\"p-6\">
+      <div className='p-6'>
         {/* Header */}
-        <div className=\"mb-6\">
+        <div className='mb-6'>
           <button
             onClick={() => navigate('/contracts')}
-            className=\"flex items-center gap-2 text-sm font-medium mb-4\"
+            className='flex items-center gap-2 text-sm font-medium mb-4'
             style={{ color: 'var(--primary)' }}
-            data-testid=\"back-to-contracts-button\"
+            data-testid='back-to-contracts-button'
           >
             <ArrowLeft size={16} />
             Back to Contracts
           </button>
-          <h2 className=\"text-2xl font-bold mb-2\" style={{ fontFamily: 'Cabinet Grotesk, sans-serif', color: 'var(--text)' }}>
+          <h2 className='text-2xl font-bold mb-2' style={{ fontFamily: 'Cabinet Grotesk, sans-serif', color: 'var(--text)' }}>
             {contract?.product || 'Contract Bids'}
           </h2>
           <p style={{ color: 'var(--muted)' }}>Budget: ${contract?.budget?.toLocaleString()} • Timeline: {contract?.timeline}</p>
@@ -129,25 +129,25 @@ const BidsView = () => {
 
         {/* AI Recommendation Banner */}
         {aiRecommendation?.best_match && (
-          <div className=\"card p-6 mb-6\" style={{ borderColor: 'var(--primary)', backgroundColor: 'var(--surface)' }}>
-            <div className=\"flex items-start gap-4\">
-              <Sparkle size={32} weight=\"fill\" style={{ color: 'var(--primary)' }} />
-              <div className=\"flex-1\">
-                <div className=\"flex items-center gap-2 mb-2\">
-                  <h3 className=\"text-lg font-semibold\" style={{ fontFamily: 'Cabinet Grotesk, sans-serif', color: 'var(--text)' }}>
+          <div className='card p-6 mb-6' style={{ borderColor: 'var(--primary)', backgroundColor: 'var(--surface)' }}>
+            <div className='flex items-start gap-4'>
+              <Sparkle size={32} weight='fill' style={{ color: 'var(--primary)' }} />
+              <div className='flex-1'>
+                <div className='flex items-center gap-2 mb-2'>
+                  <h3 className='text-lg font-semibold' style={{ fontFamily: 'Cabinet Grotesk, sans-serif', color: 'var(--text)' }}>
                     AI Best Match
                   </h3>
-                  <TrendUp size={20} weight=\"fill\" style={{ color: 'var(--primary)' }} />
+                  <TrendUp size={20} weight='fill' style={{ color: 'var(--primary)' }} />
                 </div>
-                <p className=\"text-sm mb-3\" style={{ color: 'var(--muted)' }}>{aiRecommendation.analysis}</p>
-                <div className=\"flex items-center gap-4\">
+                <p className='text-sm mb-3' style={{ color: 'var(--muted)' }}>{aiRecommendation.analysis}</p>
+                <div className='flex items-center gap-4'>
                   <div>
-                    <span className=\"text-sm\" style={{ color: 'var(--muted)' }}>Recommended: </span>
-                    <span className=\"font-semibold\" style={{ color: 'var(--text)' }}>{aiRecommendation.best_match.supplier_name}</span>
+                    <span className='text-sm' style={{ color: 'var(--muted)' }}>Recommended: </span>
+                    <span className='font-semibold' style={{ color: 'var(--text)' }}>{aiRecommendation.best_match.supplier_name}</span>
                   </div>
                   <div>
-                    <span className=\"text-sm\" style={{ color: 'var(--muted)' }}>Score: </span>
-                    <span className=\"font-bold text-lg mono\" style={{ color: 'var(--primary)' }}>{aiRecommendation.best_match.score}</span>
+                    <span className='text-sm' style={{ color: 'var(--muted)' }}>Score: </span>
+                    <span className='font-bold text-lg mono' style={{ color: 'var(--primary)' }}>{aiRecommendation.best_match.score}</span>
                   </div>
                 </div>
               </div>
@@ -155,58 +155,58 @@ const BidsView = () => {
           </div>
         )}
 
-        <div className=\"grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6\">
+        <div className='grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6'>
           {/* Bids List */}
-          <div className=\"card p-6\">
-            <div className=\"flex items-center justify-between mb-4\">
-              <h3 className=\"text-lg font-semibold\" style={{ fontFamily: 'Cabinet Grotesk, sans-serif', color: 'var(--text)' }}>
+          <div className='card p-6'>
+            <div className='flex items-center justify-between mb-4'>
+              <h3 className='text-lg font-semibold' style={{ fontFamily: 'Cabinet Grotesk, sans-serif', color: 'var(--text)' }}>
                 Received Bids ({bids.length})
               </h3>
               {!aiRecommendation && bids.length > 0 && (
                 <button
-                  data-testid=\"get-ai-recommendations-button\"
+                  data-testid='get-ai-recommendations-button'
                   onClick={getAIRecommendations}
                   disabled={loadingAI}
-                  className=\"flex items-center gap-2 px-3 py-1 rounded-sm text-sm font-medium\"
+                  className='flex items-center gap-2 px-3 py-1 rounded-sm text-sm font-medium'
                   style={{ backgroundColor: 'var(--primary)', color: '#FFFFFF' }}
                 >
-                  <Sparkle size={16} weight=\"fill\" />
+                  <Sparkle size={16} weight='fill' />
                   {loadingAI ? 'Analyzing...' : 'Get AI Analysis'}
                 </button>
               )}
             </div>
-            <div className=\"space-y-3 max-h-96 overflow-y-auto\">
+            <div className='space-y-3 max-h-96 overflow-y-auto'>
               {(aiRecommendation?.recommendations || bids).map((bid) => (
                 <div
                   key={bid.bid_id}
-                  className=\"p-4 rounded-sm border\"
+                  className='p-4 rounded-sm border'
                   style={{
                     borderColor: bid.bid_id === aiRecommendation?.best_match?.bid_id ? 'var(--primary)' : 'var(--border)',
                     backgroundColor: bid.bid_id === aiRecommendation?.best_match?.bid_id ? 'var(--surface)' : 'transparent'
                   }}
                   data-testid={`bid-card-${bid.bid_id}`}
                 >
-                  <div className=\"flex items-center justify-between mb-2\">
-                    <div className=\"font-semibold\" style={{ color: 'var(--text)' }}>{bid.supplier_name}</div>
+                  <div className='flex items-center justify-between mb-2'>
+                    <div className='font-semibold' style={{ color: 'var(--text)' }}>{bid.supplier_name}</div>
                     {aiRecommendation && (
-                      <div className=\"text-lg font-bold mono\" style={{ color: 'var(--primary)' }}>{bid.score || 0}</div>
+                      <div className='text-lg font-bold mono' style={{ color: 'var(--primary)' }}>{bid.score || 0}</div>
                     )}
                   </div>
-                  <div className=\"grid grid-cols-2 gap-2 text-sm mb-2\">
+                  <div className='grid grid-cols-2 gap-2 text-sm mb-2'>
                     <div>
                       <span style={{ color: 'var(--muted)' }}>Amount: </span>
-                      <span className=\"font-medium mono\" style={{ color: 'var(--text)' }}>${bid.amount.toLocaleString()}</span>
+                      <span className='font-medium mono' style={{ color: 'var(--text)' }}>${bid.amount.toLocaleString()}</span>
                     </div>
                     <div>
                       <span style={{ color: 'var(--muted)' }}>Timeline: </span>
-                      <span className=\"font-medium\" style={{ color: 'var(--text)' }}>{bid.timeline}</span>
+                      <span className='font-medium' style={{ color: 'var(--text)' }}>{bid.timeline}</span>
                     </div>
                   </div>
-                  <p className=\"text-xs\" style={{ color: 'var(--muted)' }}>{bid.notes}</p>
+                  <p className='text-xs' style={{ color: 'var(--muted)' }}>{bid.notes}</p>
                 </div>
               ))}
               {bids.length === 0 && (
-                <div className=\"text-center py-8\" style={{ color: 'var(--muted)' }}>
+                <div className='text-center py-8' style={{ color: 'var(--muted)' }}>
                   No bids received yet
                 </div>
               )}
@@ -214,10 +214,10 @@ const BidsView = () => {
           </div>
 
           {/* Map View */}
-          <div className=\"card p-6\">
-            <div className=\"flex items-center gap-2 mb-4\">
-              <MapPin size={20} weight=\"fill\" style={{ color: 'var(--primary)' }} />
-              <h3 className=\"text-lg font-semibold\" style={{ fontFamily: 'Cabinet Grotesk, sans-serif', color: 'var(--text)' }}>
+          <div className='card p-6'>
+            <div className='flex items-center gap-2 mb-4'>
+              <MapPin size={20} weight='fill' style={{ color: 'var(--primary)' }} />
+              <h3 className='text-lg font-semibold' style={{ fontFamily: 'Cabinet Grotesk, sans-serif', color: 'var(--text)' }}>
                 Supplier Locations
               </h3>
             </div>
@@ -229,8 +229,8 @@ const BidsView = () => {
                   style={{ height: '100%', width: '100%' }}
                 >
                   <TileLayer
-                    url=\"https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png\"
-                    attribution='&copy; <a href=\"https://www.openstreetmap.org/copyright\">OpenStreetMap</a>'
+                    url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+                    attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
                   />
                   {supplierLocations.map((loc, index) => (
                     <Marker key={index} position={[loc.latitude, loc.longitude]}>
@@ -245,7 +245,7 @@ const BidsView = () => {
                 </MapContainer>
               </div>
             ) : (
-              <div className=\"flex items-center justify-center h-96 border rounded-sm\" style={{ borderColor: 'var(--border)' }}>
+              <div className='flex items-center justify-center h-96 border rounded-sm' style={{ borderColor: 'var(--border)' }}>
                 <p style={{ color: 'var(--muted)' }}>No supplier locations available</p>
               </div>
             )}

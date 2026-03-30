@@ -85,8 +85,8 @@ const BuyerDashboard = () => {
 
   if (loading) {
     return (
-      <div className=\"min-h-screen flex items-center justify-center\" style={{ backgroundColor: 'var(--background)' }}>
-        <div className=\"animate-spin rounded-full h-12 w-12 border-4 border-t-transparent\" style={{ borderColor: 'var(--primary)' }}></div>
+      <div className='min-h-screen flex items-center justify-center' style={{ backgroundColor: 'var(--background)' }}>
+        <div className='animate-spin rounded-full h-12 w-12 border-4 border-t-transparent' style={{ borderColor: 'var(--primary)' }}></div>
       </div>
     );
   }
@@ -120,38 +120,38 @@ const BuyerDashboard = () => {
 
   return (
     <DashboardLayout user={user} onLogout={handleLogout}>
-      <div className=\"p-6 space-y-6\">
+      <div className='p-6 space-y-6'>
         {/* KPI Cards */}
-        <div className=\"grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6\">
+        <div className='grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6'>
           {kpiCards.map((kpi, index) => (
             <div
               key={index}
-              className=\"card p-6 hover:shadow-lg transition-shadow\"
+              className='card p-6 hover:shadow-lg transition-shadow'
               data-testid={`kpi-card-${index}`}
             >
-              <div className=\"flex items-center justify-between mb-4\">
-                <kpi.icon size={32} style={{ color: kpi.color }} weight=\"fill\" />
+              <div className='flex items-center justify-between mb-4'>
+                <kpi.icon size={32} style={{ color: kpi.color }} weight='fill' />
               </div>
-              <div className=\"text-3xl font-bold mb-1 mono\" style={{ color: 'var(--text)' }}>
+              <div className='text-3xl font-bold mb-1 mono' style={{ color: 'var(--text)' }}>
                 {kpi.value}
               </div>
-              <div className=\"text-sm uppercase tracking-wider\" style={{ color: 'var(--muted)' }}>
+              <div className='text-sm uppercase tracking-wider' style={{ color: 'var(--muted)' }}>
                 {kpi.label}
               </div>
             </div>
           ))}
         </div>
 
-        <div className=\"grid grid-cols-1 lg:grid-cols-2 gap-6\">
+        <div className='grid grid-cols-1 lg:grid-cols-2 gap-6'>
           {/* Contract Activity Chart */}
-          <div className=\"card p-6\">
-            <h3 className=\"text-lg font-semibold mb-4\" style={{ fontFamily: 'Cabinet Grotesk, sans-serif', color: 'var(--text)' }}>
+          <div className='card p-6'>
+            <h3 className='text-lg font-semibold mb-4' style={{ fontFamily: 'Cabinet Grotesk, sans-serif', color: 'var(--text)' }}>
               Contract Activity
             </h3>
-            <ResponsiveContainer width=\"100%\" height={250}>
+            <ResponsiveContainer width='100%' height={250}>
               <LineChart data={stats?.contract_activity || []}>
-                <CartesianGrid strokeDasharray=\"3 3\" stroke=\"var(--border)\" />
-                <XAxis dataKey=\"date\" tick={{ fill: 'var(--muted)', fontSize: 12 }} />
+                <CartesianGrid strokeDasharray='3 3' stroke='var(--border)' />
+                <XAxis dataKey='date' tick={{ fill: 'var(--muted)', fontSize: 12 }} />
                 <YAxis tick={{ fill: 'var(--muted)', fontSize: 12 }} />
                 <Tooltip
                   contentStyle={{
@@ -161,20 +161,20 @@ const BuyerDashboard = () => {
                     color: 'var(--text)'
                   }}
                 />
-                <Line type=\"monotone\" dataKey=\"contracts\" stroke=\"var(--primary)\" strokeWidth={2} dot={{ fill: 'var(--primary)' }} />
+                <Line type='monotone' dataKey='contracts' stroke='var(--primary)' strokeWidth={2} dot={{ fill: 'var(--primary)' }} />
               </LineChart>
             </ResponsiveContainer>
           </div>
 
           {/* Bid Trends Chart */}
-          <div className=\"card p-6\">
-            <h3 className=\"text-lg font-semibold mb-4\" style={{ fontFamily: 'Cabinet Grotesk, sans-serif', color: 'var(--text)' }}>
+          <div className='card p-6'>
+            <h3 className='text-lg font-semibold mb-4' style={{ fontFamily: 'Cabinet Grotesk, sans-serif', color: 'var(--text)' }}>
               Bid Trends
             </h3>
-            <ResponsiveContainer width=\"100%\" height={250}>
+            <ResponsiveContainer width='100%' height={250}>
               <BarChart data={stats?.bid_trends || []}>
-                <CartesianGrid strokeDasharray=\"3 3\" stroke=\"var(--border)\" />
-                <XAxis dataKey=\"date\" tick={{ fill: 'var(--muted)', fontSize: 12 }} />
+                <CartesianGrid strokeDasharray='3 3' stroke='var(--border)' />
+                <XAxis dataKey='date' tick={{ fill: 'var(--muted)', fontSize: 12 }} />
                 <YAxis tick={{ fill: 'var(--muted)', fontSize: 12 }} />
                 <Tooltip
                   contentStyle={{
@@ -184,73 +184,73 @@ const BuyerDashboard = () => {
                     color: 'var(--text)'
                   }}
                 />
-                <Bar dataKey=\"bids\" fill=\"var(--primary)\" radius={[4, 4, 0, 0]} />
+                <Bar dataKey='bids' fill='var(--primary)' radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
         </div>
 
-        <div className=\"grid grid-cols-1 lg:grid-cols-3 gap-6\">
+        <div className='grid grid-cols-1 lg:grid-cols-3 gap-6'>
           {/* AI Recommendations Panel */}
-          <div className=\"card p-6\">
-            <div className=\"flex items-center gap-2 mb-4\">
-              <Sparkle size={24} weight=\"fill\" style={{ color: 'var(--primary)' }} />
-              <h3 className=\"text-lg font-semibold\" style={{ fontFamily: 'Cabinet Grotesk, sans-serif', color: 'var(--text)' }}>
+          <div className='card p-6'>
+            <div className='flex items-center gap-2 mb-4'>
+              <Sparkle size={24} weight='fill' style={{ color: 'var(--primary)' }} />
+              <h3 className='text-lg font-semibold' style={{ fontFamily: 'Cabinet Grotesk, sans-serif', color: 'var(--text)' }}>
                 AI Recommended Suppliers
               </h3>
             </div>
-            <div className=\"space-y-3\">
+            <div className='space-y-3'>
               {aiRecommendations.map((rec, index) => (
                 <div
                   key={index}
-                  className=\"p-4 rounded-sm border\"
+                  className='p-4 rounded-sm border'
                   style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)' }}
                   data-testid={`ai-recommendation-${index}`}
                 >
-                  <div className=\"flex items-center justify-between mb-2\">
-                    <div className=\"font-medium\" style={{ color: 'var(--text)' }}>{rec.name}</div>
-                    <div className=\"text-lg font-bold mono\" style={{ color: 'var(--primary)' }}>{rec.score}%</div>
+                  <div className='flex items-center justify-between mb-2'>
+                    <div className='font-medium' style={{ color: 'var(--text)' }}>{rec.name}</div>
+                    <div className='text-lg font-bold mono' style={{ color: 'var(--primary)' }}>{rec.score}%</div>
                   </div>
-                  <div className=\"text-sm\" style={{ color: 'var(--muted)' }}>{rec.category}</div>
+                  <div className='text-sm' style={{ color: 'var(--muted)' }}>{rec.category}</div>
                 </div>
               ))}
             </div>
           </div>
 
           {/* Recent Contracts */}
-          <div className=\"card p-6 lg:col-span-2\">
-            <div className=\"flex items-center justify-between mb-4\">
-              <h3 className=\"text-lg font-semibold\" style={{ fontFamily: 'Cabinet Grotesk, sans-serif', color: 'var(--text)' }}>
+          <div className='card p-6 lg:col-span-2'>
+            <div className='flex items-center justify-between mb-4'>
+              <h3 className='text-lg font-semibold' style={{ fontFamily: 'Cabinet Grotesk, sans-serif', color: 'var(--text)' }}>
                 Recent Contracts
               </h3>
               <button
-                data-testid=\"view-all-contracts-button\"
+                data-testid='view-all-contracts-button'
                 onClick={() => navigate('/contracts')}
-                className=\"text-sm font-medium\"
+                className='text-sm font-medium'
                 style={{ color: 'var(--primary)' }}
               >
                 View All →
               </button>
             </div>
-            <div className=\"space-y-3\">
+            <div className='space-y-3'>
               {contracts.map((contract) => (
                 <div
                   key={contract.contract_id}
-                  className=\"p-4 rounded-sm border hover:shadow-sm transition-shadow\"
+                  className='p-4 rounded-sm border hover:shadow-sm transition-shadow'
                   style={{ borderColor: 'var(--border)' }}
                   data-testid={`recent-contract-${contract.contract_id}`}
                 >
-                  <div className=\"flex items-center justify-between\">
-                    <div className=\"flex-1\">
-                      <div className=\"font-medium mb-1\" style={{ color: 'var(--text)' }}>{contract.product}</div>
-                      <div className=\"text-sm\" style={{ color: 'var(--muted)' }}>
+                  <div className='flex items-center justify-between'>
+                    <div className='flex-1'>
+                      <div className='font-medium mb-1' style={{ color: 'var(--text)' }}>{contract.product}</div>
+                      <div className='text-sm' style={{ color: 'var(--muted)' }}>
                         {contract.quantity} units • {contract.location} • ${contract.budget.toLocaleString()}
                       </div>\n                    </div>
-                    <div className=\"flex items-center gap-3\">
+                    <div className='flex items-center gap-3'>
                       <span className={`badge badge-${contract.status}`}>{contract.status}</span>
                       <button
                         onClick={() => navigate('/contracts')}
-                        className=\"text-sm font-medium px-3 py-1 rounded-sm\"
+                        className='text-sm font-medium px-3 py-1 rounded-sm'
                         style={{ color: 'var(--primary)', borderColor: 'var(--border)' }}
                       >
                         View
@@ -260,7 +260,7 @@ const BuyerDashboard = () => {
                 </div>
               ))}
               {contracts.length === 0 && (
-                <div className=\"text-center py-12\" style={{ color: 'var(--muted)' }}>
+                <div className='text-center py-12' style={{ color: 'var(--muted)' }}>
                   No contracts yet. Create your first contract to get started.
                 </div>
               )}
