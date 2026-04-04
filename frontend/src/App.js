@@ -6,7 +6,6 @@ import BuyerDashboard from './pages/BuyerDashboard';
 import RoleSelection from './pages/RoleSelection';
 import CreateContract from './pages/CreateContract';
 import ContractsPage from './pages/ContractsPage';
-import VendorsPage from './pages/VendorsPage';
 import BidsView from './pages/BidsView';
 import Settings from './pages/Settings';
 import Account from './pages/Account';
@@ -26,7 +25,6 @@ function AppRouter() {
       <Route path='/role-selection' element={<RoleSelection />} />
       <Route path='/buyer' element={<BuyerDashboard />} />
       <Route path='/contracts' element={<ContractsPage />} />
-      <Route path='/vendors' element={<VendorsPage />} />
       <Route path='/bids/:contractId' element={<BidsView />} />
       <Route path='/create-contract' element={<CreateContract />} />
       <Route path='/settings' element={<Settings />} />

@@ -111,7 +111,7 @@ const CreateContract = () => {
                 data-testid="contract-location-input"
                 type="text"
                 required
-                placeholder="e.g., New York, USA"
+                placeholder="e.g., Bangalore, Chennai"
                 value={formData.location}
                 onChange={(e) => setFormData({ ...formData, location: e.target.value })}
               />
@@ -120,7 +120,7 @@ const CreateContract = () => {
 
           <div className="grid-2">
             <div>
-              <label style={{ color: 'var(--muted)' }}>Budget ($)</label>
+              <label style={{ color: 'var(--muted)' }}>Budget (Rs.)</label>
               <input
                 data-testid="contract-budget-input"
                 type="number"

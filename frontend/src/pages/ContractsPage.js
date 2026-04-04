@@ -127,7 +127,7 @@ const ContractsPage = () => {
                 </div>
                 <div className="flex justify-between">
                   <span>Budget:</span>
-                  <span className="font-medium mono" style={{ color: 'var(--text)' }}>${contract.budget.toLocaleString()}</span>
+                  <span className="font-medium mono" style={{ color: 'var(--text)' }}>{'\u20B9'}{contract.budget.toLocaleString('en-IN')}</span>
                 </div>
                 <div className="flex justify-between">
                   <span>Location:</span>
@@ -151,16 +151,23 @@ const ContractsPage = () => {
           ))}
         </div>
 
-        {filteredContracts.length === 0 && (
+        {filteredContracts.length === 0 && !searchTerm && (
           <div className="card p-12 text-center">
-            <p className="text-lg mb-2" style={{ color: 'var(--muted)' }}>No contracts found</p>
+            <p className="text-sm mb-3" style={{ color: 'var(--muted)' }}>Post your first procurement contract</p>
             <button
               onClick={() => navigate('/create-contract')}
-              className="text-sm font-medium"
-              style={{ color: 'var(--primary)' }}
+              className="px-4 py-2 rounded-xl text-sm font-medium text-white"
+              style={{ backgroundColor: 'var(--primary)' }}
+              data-testid="create-first-contract-cta"
             >
-              Create your first contract →
+              + Create Contract
             </button>
+          </div>
+        )}
+
+        {filteredContracts.length === 0 && searchTerm && (
+          <div className="card p-12 text-center">
+            <p className="text-sm" style={{ color: 'var(--muted)' }}>No contracts match your search</p>
           </div>
         )}
       </div>

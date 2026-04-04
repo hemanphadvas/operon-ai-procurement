@@ -18,7 +18,7 @@ const DashboardLayout = ({ children, user, onLogout }) => {
   return (
     <div className="flex h-screen" style={{ backgroundColor: 'var(--background)' }}>
       {/* Sidebar */}
-      <div className="w-56 border-r flex flex-col" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', borderRadius: '16px', margin: '8px' }}>
+      <div className="w-[220px] min-w-[220px] border-r flex flex-col" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', borderRadius: '16px', margin: '8px' }}>
         {/* Logo */}
         <div className="p-6 border-b" style={{ borderColor: 'var(--border)' }}>
           <div className="flex items-center gap-3">

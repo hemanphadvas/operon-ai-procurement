@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import DashboardLayout from '../components/DashboardLayout';
-import { TrendUp, Users, CheckCircle, CurrencyDollar, Sparkle, Clock } from '@phosphor-icons/react';
+import { TrendUp, Users, CheckCircle, CurrencyInr, Sparkle, Clock } from '@phosphor-icons/react';
 import { MapContainer, TileLayer, Marker, Popup, Circle } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -206,10 +206,10 @@ const BuyerDashboard = () => {
 
           <div className='card p-5' data-testid='metric-avg-bid'>
             <div className='flex items-center justify-between mb-3'>
-              <CurrencyDollar size={28} style={{ color: 'var(--primary)' }} weight='fill' />
+              <CurrencyInr size={28} style={{ color: 'var(--primary)' }} weight='fill' />
             </div>
             <div className='text-3xl font-bold mb-1 mono' style={{ color: 'var(--text)' }}>
-              ${liveMetrics?.avg_bid_price?.toLocaleString() || 0}
+              {'\u20B9'}{liveMetrics?.avg_bid_price?.toLocaleString('en-IN') || 0}
             </div>
             <div className='text-sm uppercase tracking-wider' style={{ color: 'var(--muted)' }}>
               Avg Bid Price
@@ -294,7 +294,7 @@ const BuyerDashboard = () => {
                 <div className='pt-3 border-t' style={{ borderColor: 'var(--border)' }}>
                   <div className='text-sm text-right' style={{ color: 'var(--muted)' }}>
                     Bid: <span className='font-bold mono' style={{ color: 'var(--text)' }}>
-                      ${bestSupplier.best_supplier.amount.toLocaleString()}
+                      {'\u20B9'}{bestSupplier.best_supplier.amount.toLocaleString('en-IN')}
                     </span>
                   </div>
                 </div>
@@ -322,7 +322,7 @@ const BuyerDashboard = () => {
                       <div className='flex-1 min-w-0'>
                         <div className='text-sm font-medium' style={{ color: 'var(--text)' }}>
                           {activity.event_type === 'contract_created' && `New contract: ${activity.details.product}`}
-                          {activity.event_type === 'bid_submitted' && `Bid submitted: $${activity.details.amount?.toLocaleString()}`}
+                          {activity.event_type === 'bid_submitted' && `Bid submitted: \u20B9${activity.details.amount?.toLocaleString()}`}
                           {activity.event_type === 'vendor_invited' && 'Vendor invited to contract'}
                         </div>
                         <div className='text-xs mt-1' style={{ color: 'var(--muted)' }}>
@@ -333,8 +333,8 @@ const BuyerDashboard = () => {
                   </div>
                 ))}
                 {activityFeed.length === 0 && (
-                  <div className='text-center py-8' style={{ color: 'var(--muted)' }}>
-                    No activity yet
+                  <div className='text-center py-8 text-sm' style={{ color: 'var(--muted)' }}>
+                    Create a contract to see live activity
                   </div>
                 )}
               </div>
@@ -367,7 +367,7 @@ const BuyerDashboard = () => {
                   <div className='flex-1'>
                     <div className='font-medium mb-1' style={{ color: 'var(--text)' }}>{contract.product}</div>
                     <div className='text-sm' style={{ color: 'var(--muted)' }}>
-                      {contract.quantity} units • {contract.location} • ${contract.budget.toLocaleString()}
+                      {contract.quantity} units | {contract.location} | {'\u20B9'}{contract.budget.toLocaleString('en-IN')}
                     </div>
                   </div>
                   <div className='flex items-center gap-3'>
@@ -377,8 +377,16 @@ const BuyerDashboard = () => {
               </div>
             ))}
             {contracts.length === 0 && (
-              <div className='text-center py-12' style={{ color: 'var(--muted)' }}>
-                No contracts yet
+              <div className='text-center py-8'>
+                <p className='text-sm mb-3' style={{ color: 'var(--muted)' }}>Post your first contract to get started</p>
+                <button
+                  onClick={() => navigate('/create-contract')}
+                  className='px-4 py-2 rounded-xl text-sm font-medium text-white'
+                  style={{ backgroundColor: 'var(--primary)' }}
+                  data-testid='create-first-contract-button'
+                >
+                  + Create Contract
+                </button>
               </div>
             )}
           </div>
