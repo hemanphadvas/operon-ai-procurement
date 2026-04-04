@@ -9,8 +9,9 @@ const VendorsPage = () => {
   const navigate = useNavigate();
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [showDiscovery, setShowDiscovery] = useState(false);
+  const [showDiscovery, setShowDiscovery] = useState(true);
   const [discoveredVendors, setDiscoveredVendors] = useState([]);
+  const [matches, setMatches] = useState([]);
 
   useEffect(() => {
     loadData();
@@ -18,7 +19,10 @@ const VendorsPage = () => {
 
   const loadData = async () => {
     try {
-      const userRes = await fetch(`${BACKEND_URL}/api/auth/me`, { credentials: 'include' });
+      const [userRes, matchesRes] = await Promise.all([
+        fetch(`${BACKEND_URL}/api/auth/me`, { credentials: 'include' }),
+        fetch(`${BACKEND_URL}/api/matches`, { credentials: 'include' })
+      ]);
 
       if (!userRes.ok) {
         navigate('/');
@@ -27,6 +31,28 @@ const VendorsPage = () => {
 
       const userData = await userRes.json();
       setUser(userData);
+
+      if (matchesRes.ok) {
+        const matchesData = await matchesRes.json();
+        setMatches(matchesData);
+        
+        // Show matched vendors
+        if (matchesData.length > 0) {
+          setShowDiscovery(true);
+          
+          // Transform matches to vendor format
+          const vendors = matchesData.map((match, index) => ({
+            id: match.match_id,
+            name: match.supplier_name,
+            category: 'Materials',
+            score: match.score,
+            status: match.status === 'bid_submitted' ? 'bid_submitted' : 'invited',
+            legitimacy: 'Verified'
+          }));
+          setDiscoveredVendors(vendors);
+        }
+      }
+
       setLoading(false);
     } catch (error) {
       console.error('Failed to load data:', error);
@@ -47,19 +73,14 @@ const VendorsPage = () => {
   };
 
   const discoverVendors = () => {
-    // Simulate AI vendor discovery
-    setDiscoveredVendors([
-      { id: 1, name: 'Global Steel Corp', category: 'Steel & Metals', score: 94, status: 'not_invited', legitimacy: 'Verified' },
-      { id: 2, name: 'Tech Materials Ltd', category: 'Electronics', score: 89, status: 'not_invited', legitimacy: 'Verified' },
-      { id: 3, name: 'Prime Suppliers Inc', category: 'Raw Materials', score: 85, status: 'not_invited', legitimacy: 'High Trust' },
-      { id: 4, name: 'Industrial Partners Co', category: 'Manufacturing', score: 82, status: 'not_invited', legitimacy: 'Pending Verification' }
-    ]);
-    setShowDiscovery(true);
+    // Reload data to refresh matched vendors
+    loadData();
   };
 
-  const inviteVendor = (vendorId) => {
+  const inviteVendor = async (matchId) => {
+    // Mark as invited (status already tracked in backend)
     setDiscoveredVendors(vendors =>
-      vendors.map(v => v.id === vendorId ? { ...v, status: 'invited' } : v)
+      vendors.map(v => v.id === matchId ? { ...v, status: 'invited' } : v)
     );
   };
 

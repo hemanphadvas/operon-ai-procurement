@@ -2,9 +2,14 @@ import React, { useState, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, useLocation } from 'react-router-dom';
 import Login from './pages/Login';
 import AuthCallback from './pages/AuthCallback';
-import SimpleFlow from './pages/SimpleFlow';
+import BuyerDashboard from './pages/BuyerDashboard';
 import RoleSelection from './pages/RoleSelection';
+import CreateContract from './pages/CreateContract';
+import ContractsPage from './pages/ContractsPage';
+import VendorsPage from './pages/VendorsPage';
+import BidsView from './pages/BidsView';
 import Settings from './pages/Settings';
+import Account from './pages/Account';
 import '@/App.css';
 
 function AppRouter() {
@@ -19,9 +24,14 @@ function AppRouter() {
     <Routes>
       <Route path='/' element={<Login />} />
       <Route path='/role-selection' element={<RoleSelection />} />
-      <Route path='/buyer' element={<SimpleFlow />} />
-      <Route path='/dashboard' element={<SimpleFlow />} />
+      <Route path='/buyer' element={<BuyerDashboard />} />
+      <Route path='/contracts' element={<ContractsPage />} />
+      <Route path='/vendors' element={<VendorsPage />} />
+      <Route path='/bids/:contractId' element={<BidsView />} />
+      <Route path='/analytics' element={<BuyerDashboard />} />
+      <Route path='/create-contract' element={<CreateContract />} />
       <Route path='/settings' element={<Settings />} />
+      <Route path='/account' element={<Account />} />
     </Routes>
   );
 }

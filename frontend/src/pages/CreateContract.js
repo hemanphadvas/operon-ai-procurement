@@ -20,7 +20,8 @@ const CreateContract = () => {
     setLoading(true);
 
     try {
-      const response = await fetch(`${BACKEND_URL}/api/contracts`, {
+      // Use auto-flow endpoint that creates contract and matches vendors
+      const response = await fetch(`${BACKEND_URL}/api/contracts/auto-flow`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
@@ -32,6 +33,20 @@ const CreateContract = () => {
       });
 
       if (response.ok) {
+        const contract = await response.json();
+        
+        // Simulate bid submissions after 2 seconds
+        setTimeout(async () => {
+          for (let i = 0; i < 2; i++) {
+            await fetch(`${BACKEND_URL}/api/simulate/bid/${contract.contract_id}?vendor_index=${i}`, {
+              method: 'POST',
+              credentials: 'include'
+            });
+            await new Promise(resolve => setTimeout(resolve, 500));
+          }
+        }, 2000);
+        
+        // Redirect to dashboard to see results
         navigate('/buyer');
       }
     } catch (error) {

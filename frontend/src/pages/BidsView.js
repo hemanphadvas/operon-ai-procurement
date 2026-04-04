@@ -87,6 +87,25 @@ const BidsView = () => {
     }
   };
 
+  const handleSelectVendor = async (bidId) => {
+    if (!contract) return;
+    
+    try {
+      const response = await fetch(`${BACKEND_URL}/api/contracts/${contractId}/select-vendor?bid_id=${bidId}`, {
+        method: 'POST',
+        credentials: 'include'
+      });
+
+      if (response.ok) {
+        const result = await response.json();
+        alert(`✓ ${result.message}\nVendor: ${result.vendor}\nAmount: $${result.amount.toLocaleString()}`);
+        navigate('/contracts');
+      }
+    } catch (error) {
+      console.error('Failed to select vendor:', error);
+    }
+  };
+
   const handleLogout = async () => {
     try {
       await fetch(`${BACKEND_URL}/api/auth/logout`, {
