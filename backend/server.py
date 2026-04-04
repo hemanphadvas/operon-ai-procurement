@@ -357,6 +357,13 @@ async def create_contract(contract: ContractCreate, request: Request, authorizat
     
     await db.contracts.insert_one(contract_doc)
     
+    # Log activity
+    await log_activity("contract_created", user.user_id, {
+        "contract_id": contract_id,
+        "product": contract.product,
+        "budget": contract.budget
+    })
+    
     # Trigger AI matching
     asyncio.create_task(match_suppliers_to_contract(contract_id))
     
@@ -390,19 +397,48 @@ async def get_contract_stats(request: Request, authorization: Optional[str] = He
     active_bidding = len([c for c in contracts if c["status"] in ["bidding", "matched"]])
     completed_contracts = len([c for c in contracts if c["status"] == "completed"])
     
-    # Generate contract activity data (last 7 days)
-    contract_activity = []
-    for i in range(6, -1, -1):
-        date = (datetime.now(timezone.utc) - timedelta(days=i)).strftime("%b %d")
-        count = random.randint(2, 8)  # Simulate activity
-        contract_activity.append({"date": date, "contracts": count})
+    # Generate REAL contract activity data from actual contracts
+    # Group by date for last 7 days
+    now = datetime.now(timezone.utc)
+    activity_data = {}
     
-    # Generate bid trends (last 7 days)
-    bid_trends = []
     for i in range(6, -1, -1):
-        date = (datetime.now(timezone.utc) - timedelta(days=i)).strftime("%b %d")
-        count = random.randint(5, 15)  # Simulate bids
-        bid_trends.append({"date": date, "bids": count})
+        date = (now - timedelta(days=i)).strftime("%b %d")
+        activity_data[date] = 0
+    
+    for contract in contracts:
+        created_date = datetime.fromisoformat(contract["created_at"])
+        if created_date.tzinfo is None:
+            created_date = created_date.replace(tzinfo=timezone.utc)
+        
+        days_ago = (now - created_date).days
+        if days_ago <= 6:
+            date_key = created_date.strftime("%b %d")
+            if date_key in activity_data:
+                activity_data[date_key] += 1
+    
+    contract_activity = [{"date": k, "contracts": v} for k, v in activity_data.items()]
+    
+    # Generate REAL bid trends from actual bids
+    all_bids = await db.bids.find({}, {"_id": 0}).to_list(1000)
+    bid_data = {}
+    
+    for i in range(6, -1, -1):
+        date = (now - timedelta(days=i)).strftime("%b %d")
+        bid_data[date] = 0
+    
+    for bid in all_bids:
+        bid_date = datetime.fromisoformat(bid["created_at"])
+        if bid_date.tzinfo is None:
+            bid_date = bid_date.replace(tzinfo=timezone.utc)
+        
+        days_ago = (now - bid_date).days
+        if days_ago <= 6:
+            date_key = bid_date.strftime("%b %d")
+            if date_key in bid_data:
+                bid_data[date_key] += 1
+    
+    bid_trends = [{"date": k, "bids": v} for k, v in bid_data.items()]
     
     return {
         "total_contracts": total_contracts,
@@ -463,6 +499,13 @@ async def create_bid(bid: BidCreate, request: Request, authorization: Optional[s
     }
     
     await db.bids.insert_one(bid_doc)
+    
+    # Log activity
+    await log_activity("bid_submitted", user.user_id, {
+        "bid_id": bid_id,
+        "contract_id": bid.contract_id,
+        "amount": bid.amount
+    })
     
     # Update contract status to bidding
     if contract["status"] == "matched" or contract["status"] == "posted":
@@ -709,6 +752,12 @@ async def invite_external_vendor(invite: VendorInvite, request: Request, authori
     
     await db.vendor_invitations.insert_one(invitation_doc)
     
+    # Log activity
+    await log_activity("vendor_invited", user.user_id, {
+        "vendor_id": invite.vendor_id,
+        "contract_id": invite.contract_id
+    })
+    
     # In production, send email via Resend
     if RESEND_API_KEY and RESEND_API_KEY != "re_your_api_key_here":
         try:
@@ -790,6 +839,437 @@ async def update_theme_preferences(update: ThemeUpdate, request: Request, author
     )
     
     return {"message": "Theme preference updated", "theme": update.theme}
+
+# Predefined Vendor Dataset (Indian locations)
+PREDEFINED_VENDORS = [
+    {
+        "name": "Global Steel Corp",
+        "location": "Coimbatore",
+        "latitude": 11.0168,
+        "longitude": 76.9558,
+        "category": "Steel & Metals",
+        "rating": 4.5,
+        "company_name": "Global Steel Corporation"
+    },
+    {
+        "name": "Tech Materials Ltd",
+        "location": "Chennai", 
+        "latitude": 13.0827,
+        "longitude": 80.2707,
+        "category": "Electronics",
+        "rating": 4.7,
+        "company_name": "Tech Materials Limited"
+    },
+    {
+        "name": "Prime Suppliers Inc",
+        "location": "Bangalore",
+        "latitude": 12.9716,
+        "longitude": 77.5946,
+        "category": "Raw Materials",
+        "rating": 4.2,
+        "company_name": "Prime Suppliers Incorporated"
+    },
+    {
+        "name": "Industrial Partners Co",
+        "location": "Hyderabad",
+        "latitude": 17.3850,
+        "longitude": 78.4867,
+        "category": "Manufacturing",
+        "rating": 4.0,
+        "company_name": "Industrial Partners Company"
+    },
+    {
+        "name": "Reliable Industries",
+        "location": "Pune",
+        "latitude": 18.5204,
+        "longitude": 73.8567,
+        "category": "General Supplies",
+        "rating": 4.3,
+        "company_name": "Reliable Industries Pvt Ltd"
+    }
+]
+
+# Auto-create vendors on contract creation
+@api_router.post("/contracts/auto-flow", response_model=Contract)
+async def create_contract_auto_flow(contract: ContractCreate, request: Request, authorization: Optional[str] = Header(None)):
+    """Create contract and automatically trigger complete flow"""
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    contract_id = f"contract_{uuid.uuid4().hex[:12]}"
+    contract_doc = {
+        "contract_id": contract_id,
+        "buyer_id": user.user_id,
+        "buyer_name": user.name,
+        "product": contract.product,
+        "quantity": contract.quantity,
+        "location": contract.location,
+        "budget": contract.budget,
+        "timeline": contract.timeline,
+        "status": "posted",
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    
+    await db.contracts.insert_one(contract_doc)
+    
+    # Log activity
+    await log_activity("contract_created", user.user_id, {
+        "contract_id": contract_id,
+        "product": contract.product,
+        "budget": contract.budget
+    })
+    
+    # INSTANTLY create predefined vendors and match them
+    matched_count = 0
+    for vendor_data in PREDEFINED_VENDORS[:4]:  # Use first 4 vendors
+        # Create vendor user if not exists
+        vendor_email = f"{vendor_data['name'].lower().replace(' ', '.')}@operon.com"
+        vendor_user = await db.users.find_one({"email": vendor_email}, {"_id": 0})
+        
+        if not vendor_user:
+            vendor_id = f"vendor_{uuid.uuid4().hex[:8]}"
+            vendor_user_doc = {
+                "user_id": vendor_id,
+                "email": vendor_email,
+                "name": vendor_data["name"],
+                "picture": None,
+                "role": "supplier",
+                "company_name": vendor_data["company_name"],
+                "created_at": datetime.now(timezone.utc).isoformat()
+            }
+            await db.users.insert_one(vendor_user_doc)
+            
+            # Create supplier profile
+            profile_doc = {
+                "user_id": vendor_id,
+                "categories": [vendor_data["category"]],
+                "location": vendor_data["location"],
+                "latitude": vendor_data["latitude"],
+                "longitude": vendor_data["longitude"],
+                "rating": vendor_data["rating"],
+                "capacity": 10000,
+                "company_name": vendor_data["company_name"]
+            }
+            await db.supplier_profiles.insert_one(profile_doc)
+        else:
+            vendor_id = vendor_user["user_id"]
+        
+        # Create match
+        match_id = f"match_{uuid.uuid4().hex[:12]}"
+        match_doc = {
+            "match_id": match_id,
+            "contract_id": contract_id,
+            "supplier_id": vendor_id,
+            "supplier_name": vendor_data["name"],
+            "score": 85 + (matched_count * 3),
+            "ai_recommendation": f"Strong match based on {vendor_data['category']} expertise",
+            "status": "invited",
+            "created_at": datetime.now(timezone.utc).isoformat()
+        }
+        await db.matches.insert_one(match_doc)
+        
+        # Create invitation record
+        invitation_doc = {
+            "invitation_id": f"invite_{uuid.uuid4().hex[:12]}",
+            "vendor_id": vendor_id,
+            "contract_id": contract_id,
+            "invited_by": user.user_id,
+            "message": f"Invitation for {contract.product}",
+            "status": "sent",
+            "created_at": datetime.now(timezone.utc).isoformat()
+        }
+        await db.vendor_invitations.insert_one(invitation_doc)
+        
+        # Log activity
+        await log_activity("vendor_invited", user.user_id, {
+            "vendor_name": vendor_data["name"],
+            "contract_id": contract_id
+        })
+        
+        matched_count += 1
+    
+    return Contract(**contract_doc)
+
+# Simulate bid submission (called from frontend after delay)
+@api_router.post("/simulate/bid/{contract_id}")
+async def simulate_bid_submission(contract_id: str, vendor_index: int, request: Request, authorization: Optional[str] = Header(None)):
+    """Simulate a vendor submitting a bid"""
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    contract = await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
+    if not contract:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    
+    # Get matched vendors
+    matches = await db.matches.find({"contract_id": contract_id}, {"_id": 0}).to_list(10)
+    
+    if vendor_index >= len(matches):
+        return {"message": "No vendor at this index"}
+    
+    match = matches[vendor_index]
+    
+    # Check if bid already exists
+    existing_bid = await db.bids.find_one({
+        "contract_id": contract_id,
+        "supplier_id": match["supplier_id"]
+    }, {"_id": 0})
+    
+    if existing_bid:
+        return {"message": "Bid already submitted", "bid": existing_bid}
+    
+    # Create bid
+    bid_amount = contract["budget"] * (0.85 + (vendor_index * 0.05))  # Vary bids slightly
+    bid_id = f"bid_{uuid.uuid4().hex[:12]}"
+    bid_doc = {
+        "bid_id": bid_id,
+        "contract_id": contract_id,
+        "supplier_id": match["supplier_id"],
+        "supplier_name": match["supplier_name"],
+        "amount": round(bid_amount, 2),
+        "timeline": f"{15 + (vendor_index * 2)} days",
+        "notes": f"We can deliver {contract['product']} as per your requirements",
+        "status": "submitted",
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+    
+    await db.bids.insert_one(bid_doc)
+    
+    # Update match status
+    await db.matches.update_one(
+        {"match_id": match["match_id"]},
+        {"$set": {"status": "bid_submitted"}}
+    )
+    
+    # Update contract status to bidding if not already
+    if contract["status"] == "posted":
+        await db.contracts.update_one(
+            {"contract_id": contract_id},
+            {"$set": {"status": "bidding"}}
+        )
+    
+    # Log activity
+    await log_activity("bid_submitted", match["supplier_id"], {
+        "bid_id": bid_id,
+        "contract_id": contract_id,
+        "amount": bid_doc["amount"],
+        "vendor_name": match["supplier_name"]
+    })
+    
+    return {"message": "Bid submitted", "bid": bid_doc}
+
+# Select vendor and complete contract
+@api_router.post("/contracts/{contract_id}/select-vendor")
+async def select_vendor(contract_id: str, bid_id: str, request: Request, authorization: Optional[str] = Header(None)):
+    """Select winning vendor and complete contract"""
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    contract = await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
+    if not contract:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    
+    bid = await db.bids.find_one({"bid_id": bid_id}, {"_id": 0})
+    if not bid:
+        raise HTTPException(status_code=404, detail="Bid not found")
+    
+    # Update contract
+    await db.contracts.update_one(
+        {"contract_id": contract_id},
+        {"$set": {
+            "status": "completed",
+            "selected_bid_id": bid_id,
+            "selected_vendor": bid["supplier_name"],
+            "final_amount": bid["amount"]
+        }}
+    )
+    
+    # Update bid status
+    await db.bids.update_one(
+        {"bid_id": bid_id},
+        {"$set": {"status": "awarded"}}
+    )
+    
+    # Log activity
+    await log_activity("contract_completed", user.user_id, {
+        "contract_id": contract_id,
+        "vendor_name": bid["supplier_name"],
+        "amount": bid["amount"]
+    })
+    
+    return {
+        "message": "Contract successfully fulfilled",
+        "vendor": bid["supplier_name"],
+        "amount": bid["amount"]
+    }
+
+# Activity Logging
+async def log_activity(event_type: str, user_id: str, details: dict):
+    """Log system activity for real-time feed"""
+    try:
+        activity_doc = {
+            "activity_id": f"activity_{uuid.uuid4().hex[:12]}",
+            "event_type": event_type,
+            "user_id": user_id,
+            "details": details,
+            "timestamp": datetime.now(timezone.utc).isoformat()
+        }
+        await db.activity_feed.insert_one(activity_doc)
+    except Exception as e:
+        logger.error(f"Activity logging failed: {str(e)}")
+
+# Get Real Metrics
+@api_router.get("/metrics/live")
+async def get_live_metrics(request: Request, authorization: Optional[str] = Header(None)):
+    """Calculate real-time metrics from database"""
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    # Query real data
+    total_invites = await db.vendor_invitations.count_documents({})
+    total_bids = await db.bids.count_documents({})
+    
+    # Calculate response rate
+    response_rate = (total_bids / total_invites * 100) if total_invites > 0 else 0
+    
+    # Calculate average bid vs budget
+    bids = await db.bids.find({}, {"_id": 0}).to_list(1000)
+    contracts = await db.contracts.find({}, {"_id": 0}).to_list(1000)
+    
+    total_bid_amount = sum(b["amount"] for b in bids)
+    total_budget = sum(c["budget"] for c in contracts)
+    avg_bid = total_bid_amount / len(bids) if bids else 0
+    avg_budget = total_budget / len(contracts) if contracts else 0
+    
+    # Get vendor counts by status
+    invited_vendors = await db.vendor_invitations.count_documents({"status": "sent"})
+    active_bids = await db.bids.count_documents({"status": "submitted"})
+    
+    return {
+        "total_invites": total_invites,
+        "total_bids": total_bids,
+        "response_rate": round(response_rate, 1),
+        "avg_bid_price": round(avg_bid, 2),
+        "avg_budget": round(avg_budget, 2),
+        "invited_vendors": invited_vendors,
+        "active_bids": active_bids
+    }
+
+# Get Activity Feed
+@api_router.get("/activity/feed")
+async def get_activity_feed(limit: int = 20, request: Request = None, authorization: Optional[str] = Header(None)):
+    """Get real activity feed from event logs"""
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    activities = await db.activity_feed.find(
+        {},
+        {"_id": 0}
+    ).sort("timestamp", -1).limit(limit).to_list(limit)
+    
+    return {"activities": activities}
+
+# Get Best Supplier (Real AI Logic)
+@api_router.get("/ai/best-supplier/{contract_id}")
+async def get_best_supplier(contract_id: str, request: Request, authorization: Optional[str] = Header(None)):
+    """Calculate best supplier using real data and logic"""
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    contract = await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
+    if not contract:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    
+    bids = await db.bids.find({"contract_id": contract_id}, {"_id": 0}).to_list(1000)
+    
+    if not bids:
+        return {"best_supplier": None, "score": 0, "reason": "No bids received yet"}
+    
+    best_bid = None
+    best_score = 0
+    
+    for bid in bids:
+        score = 0
+        reasons = []
+        
+        # Price score (lower price = higher score)
+        if bid["amount"] <= contract["budget"]:
+            price_score = ((contract["budget"] - bid["amount"]) / contract["budget"]) * 40
+            score += price_score
+            reasons.append(f"Competitive price (${bid['amount']:,.0f})")
+        
+        # Get supplier profile
+        supplier = await db.supplier_profiles.find_one({"user_id": bid["supplier_id"]}, {"_id": 0})
+        if supplier:
+            # Rating score
+            rating_score = supplier.get("rating", 0) * 10
+            score += rating_score
+            if supplier.get("rating", 0) > 4:
+                reasons.append(f"High rating ({supplier['rating']}/5)")
+            
+            # Location match
+            if supplier["location"].lower() == contract["location"].lower():
+                score += 20
+                reasons.append("Same location")
+        
+        if score > best_score:
+            best_score = score
+            best_bid = {
+                **bid,
+                "score": round(score, 1),
+                "reason": ", ".join(reasons[:2])
+            }
+    
+    return {"best_supplier": best_bid, "score": round(best_score, 1), "reason": best_bid["reason"] if best_bid else ""}
+
+# Get Map Data (Real Vendors)
+@api_router.get("/map/vendors")
+async def get_map_vendors(request: Request, authorization: Optional[str] = Header(None)):
+    """Get real vendor locations with status for map"""
+    session_token = request.cookies.get("session_token")
+    user = await get_user_from_token(authorization, session_token)
+    
+    suppliers = await db.supplier_profiles.find({}, {"_id": 0}).to_list(1000)
+    vendors_data = []
+    
+    for supplier in suppliers:
+        if not supplier.get("latitude") or not supplier.get("longitude"):
+            continue
+        
+        # Get user details
+        user_doc = await db.users.find_one({"user_id": supplier["user_id"]}, {"_id": 0})
+        
+        # Check if has submitted bids
+        bid_count = await db.bids.count_documents({"supplier_id": supplier["user_id"]})
+        
+        # Check if invited
+        invite_count = await db.vendor_invitations.count_documents({"vendor_id": supplier["user_id"]})
+        
+        # Determine status color
+        if bid_count > 0:
+            status = "bid_submitted"  # Green
+            color = "green"
+        elif invite_count > 0:
+            status = "invited"  # Yellow
+            color = "yellow"
+        else:
+            status = "ai_recommended"  # Blue
+            color = "blue"
+        
+        vendors_data.append({
+            "user_id": supplier["user_id"],
+            "name": user_doc["name"] if user_doc else "Unknown",
+            "latitude": supplier["latitude"],
+            "longitude": supplier["longitude"],
+            "location": supplier["location"],
+            "status": status,
+            "color": color,
+            "bid_count": bid_count,
+            "company_name": supplier.get("company_name", ""),
+            "rating": supplier.get("rating", 0)
+        })
+    
+    return {"vendors": vendors_data}
 
 # Helper Functions for AI Matching
 async def match_suppliers_to_contract(contract_id: str):
