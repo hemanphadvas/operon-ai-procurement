@@ -28,7 +28,6 @@ function AppRouter() {
       <Route path='/contracts' element={<ContractsPage />} />
       <Route path='/vendors' element={<VendorsPage />} />
       <Route path='/bids/:contractId' element={<BidsView />} />
-      <Route path='/analytics' element={<BuyerDashboard />} />
       <Route path='/create-contract' element={<CreateContract />} />
       <Route path='/settings' element={<Settings />} />
       <Route path='/account' element={<Account />} />

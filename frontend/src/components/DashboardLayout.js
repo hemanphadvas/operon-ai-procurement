@@ -10,7 +10,6 @@ const DashboardLayout = ({ children, user, onLogout }) => {
     { icon: SquaresFour, label: 'Dashboard', path: '/buyer' },
     { icon: FileText, label: 'Contracts', path: '/contracts' },
     { icon: Users, label: 'Vendors', path: '/vendors' },
-    { icon: ChartLine, label: 'Analytics', path: '/analytics' },
     { icon: Gear, label: 'Settings', path: '/settings' },
     { icon: UserCircle, label: 'Account', path: '/account' }
   ];
@@ -36,7 +35,7 @@ const DashboardLayout = ({ children, user, onLogout }) => {
               key={item.path}
               data-testid={`nav-${item.label.toLowerCase()}`}
               onClick={() => navigate(item.path)}
-              className={`w-full flex items-center gap-3 px-4 py-3 rounded-sm transition-all ${
+              className={`w-full flex items-center gap-3 px-4 py-3 rounded-2xl transition-all ${
                 isActive(item.path) ? 'font-medium' : ''
               }`}
               style={{

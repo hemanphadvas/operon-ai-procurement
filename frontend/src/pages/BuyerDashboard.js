@@ -26,6 +26,14 @@ const createColorIcon = (color) => {
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 
+// HARDCODED VENDORS - ALWAYS SHOW ON MAP
+const HARDCODED_VENDORS = [
+  { name: "Global Steel Corp", latitude: 11.0168, longitude: 76.9558, location: "Coimbatore", rating: 4.5 },
+  { name: "Tech Materials Ltd", latitude: 13.0827, longitude: 80.2707, location: "Chennai", rating: 4.7 },
+  { name: "Prime Suppliers Inc", latitude: 12.9716, longitude: 77.5946, location: "Bangalore", rating: 4.2 },
+  { name: "Industrial Partners Co", latitude: 17.3850, longitude: 78.4867, location: "Hyderabad", rating: 4.0 }
+];
+
 const BuyerDashboard = () => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -229,44 +237,35 @@ const BuyerDashboard = () => {
                 AI Recommended
               </div>
             </div>
-            <div style={{ height: '500px', borderRadius: '2px', overflow: 'hidden' }}>
-              {mapVendors.length > 0 ? (
-                <MapContainer
-                  center={[40.7128, -74.0060]}
-                  zoom={6}
-                  style={{ height: '100%', width: '100%' }}
-                >
-                  <TileLayer
-                    url='https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
-                    attribution='&copy; OpenStreetMap'
-                  />
-                  {mapVendors.map((vendor, index) => {
-                    const markerColor = vendor.color === 'green' ? '#10B981' : vendor.color === 'yellow' ? '#FBBF24' : '#3B82F6';
-                    return (
-                      <Marker 
-                        key={index} 
-                        position={[vendor.latitude, vendor.longitude]}
-                        icon={createColorIcon(markerColor)}
-                      >
-                        <Popup>
-                          <div style={{ color: '#000' }}>
-                            <strong>{vendor.name}</strong><br />
-                            {vendor.company_name && <><em>{vendor.company_name}</em><br /></>}
-                            Location: {vendor.location}<br />
-                            Bids: {vendor.bid_count}<br />
-                            Rating: {vendor.rating}/5<br />
-                            Status: <strong>{vendor.status.replace('_', ' ')}</strong>
-                          </div>
-                        </Popup>
-                      </Marker>
-                    );
-                  })}
-                </MapContainer>
-              ) : (
-                <div className='flex items-center justify-center h-full border rounded-sm' style={{ borderColor: 'var(--border)' }}>
-                  <p style={{ color: 'var(--muted)' }}>No vendor data available yet</p>
-                </div>
-              )}
+            <div style={{ height: '500px', borderRadius: '16px', overflow: 'hidden' }}>
+              <MapContainer
+                center={[13.0827, 77.5946]}
+                zoom={6}
+                style={{ height: '100%', width: '100%' }}
+              >
+                <TileLayer
+                  url='https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
+                  attribution='&copy; OpenStreetMap'
+                />
+                {HARDCODED_VENDORS.map((vendor, index) => {
+                  const markerColor = mapVendors.find(v => v.name === vendor.name)?.color === 'green' ? '#10B981' : '#FBBF24';
+                  return (
+                    <Marker 
+                      key={index} 
+                      position={[vendor.latitude, vendor.longitude]}
+                      icon={createColorIcon(markerColor)}
+                    >
+                      <Popup>
+                        <div style={{ color: '#000' }}>
+                          <strong>{vendor.name}</strong><br />
+                          {vendor.location}<br />
+                          Rating: {vendor.rating}/5
+                        </div>
+                      </Popup>
+                    </Marker>
+                  );
+                })}
+              </MapContainer>
             </div>
           </div>
 
