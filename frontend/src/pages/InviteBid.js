@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
+// Relative on purpose: /api is served by the same origin (CRA proxy in dev, Vercel rewrite in production).
+const BACKEND_URL = '';
 
 // Public page opened from an invitation email. No account. One link = one sealed bid.
 const InviteBid = () => {

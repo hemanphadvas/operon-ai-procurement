@@ -22,7 +22,8 @@ const createColorIcon = (color) => {
   });
 };
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
+// Relative on purpose: /api is served by the same origin (CRA proxy in dev, Vercel rewrite in production).
+const BACKEND_URL = '';
 
 const SimpleFlow = () => {
   const navigate = useNavigate();

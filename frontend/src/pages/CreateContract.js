@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Plus } from '@phosphor-icons/react';
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
+// Relative on purpose: /api is served by the same origin (CRA proxy in dev, Vercel rewrite in production).
+const BACKEND_URL = '';
 
 const REACH_TYPES = [
   ['radius', 'Radius (km)'],

@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
+// Relative on purpose: /api is served by the same origin (CRA proxy in dev, Vercel rewrite in production).
+const BACKEND_URL = '';
 
 // Public page: no login needed. The server recomputes the chain on every load.
 const ChainView = () => {

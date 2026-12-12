@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { SignOut, Package, Plus, Bell, BellSlash } from '@phosphor-icons/react';
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
+// Relative on purpose: /api is served by the same origin (CRA proxy in dev, Vercel rewrite in production).
+const BACKEND_URL = '';
 
 const SupplierDashboard = () => {
   const navigate = useNavigate();
