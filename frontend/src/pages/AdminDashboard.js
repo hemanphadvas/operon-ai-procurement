@@ -64,6 +64,14 @@ const AdminDashboard = () => {
     }
   };
 
+  const resetDemo = async () => {
+    if (!window.confirm('Wipe all requests, bids and non-seed users and restore the demo state? This cannot be undone.')) return;
+    const r = await fetch(`${BACKEND_URL}/api/admin/demo-reset`, { method: 'POST', credentials: 'include' });
+    const d = await r.json().catch(() => ({}));
+    window.alert(r.ok ? `Demo reset. Buyers: ${d.buyers.map((b) => b.email).join(', ')}` : (d.detail || 'Reset failed'));
+    if (r.ok) loadAdminData();
+  };
+
   const handleLogout = async () => {
     try {
       await fetch(`${BACKEND_URL}/api/auth/logout`, {
@@ -140,6 +148,14 @@ const AdminDashboard = () => {
           </div>
           <div className="flex items-center gap-4">
             <span className="text-sm text-[#52525B]">{user?.name}</span>
+            <button
+              data-testid="demo-reset-button"
+              onClick={resetDemo}
+              className="px-4 py-2 border border-[#E4E4E7] hover:border-[#DC2626] rounded-sm text-sm"
+              title="Only works when the server runs with OPERON_DEMO_MODE=true"
+            >
+              Reset demo
+            </button>
             <button
               data-testid="logout-button"
               onClick={handleLogout}

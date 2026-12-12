@@ -9,13 +9,22 @@ Chain: every event stores prev_hash and hash = sha256(canonical JSON of
 Limits (also shown in the UI): the server holds the salts and the chain, so this is
 tamper-EVIDENT for anyone who saved a head hash earlier, not proof against the operator.
 """
+import base64
 import hashlib
 import json
+import logging
+import os
 import secrets
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Awaitable, Callable, Optional
 
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pymongo.errors import DuplicateKeyError
+
+logger = logging.getLogger(__name__)
+
+# Set by server.py: called once per round after bids are revealed (outside-anchor emails).
+ON_REVEAL: Optional[Callable[..., Awaitable[None]]] = None
 
 GENESIS = "0" * 64
 BID_VERSION = "operon-bid-v1"
@@ -36,6 +45,61 @@ def amount_to_cents(amount: float) -> int:
 
 def new_salt() -> str:
     return secrets.token_hex(16)
+
+
+# ------------------------------------------------------------------ encryption at rest
+class SealedKeyMissing(RuntimeError):
+    pass
+
+
+def _key() -> bytes:
+    """AES-256 key from OPERON_SEALED_KEY (64 hex chars or base64 of 32 bytes). Never stored in the database."""
+    raw = (os.environ.get("OPERON_SEALED_KEY") or "").strip()
+    if not raw:
+        raise SealedKeyMissing("OPERON_SEALED_KEY is not set")
+    try:
+        k = bytes.fromhex(raw) if len(raw) == 64 else base64.b64decode(raw, validate=True)
+    except Exception:
+        raise SealedKeyMissing("OPERON_SEALED_KEY must be 64 hex characters or base64 of 32 bytes")
+    if len(k) != 32:
+        raise SealedKeyMissing("OPERON_SEALED_KEY must decode to 32 bytes")
+    return k
+
+
+def key_configured() -> bool:
+    try:
+        _key()
+        return True
+    except SealedKeyMissing:
+        return False
+
+
+def _aad(contract_id: str, bid_id: str, supplier_id: str) -> bytes:
+    return f"operon-sealed-v1|{contract_id}|{bid_id}|{supplier_id}".encode("utf-8")
+
+
+def encrypt_fields(contract_id: str, bid_id: str, supplier_id: str, amount_cents: int, timeline: str,
+                   notes: str, salt: str) -> str:
+    """amount, timeline, notes and salt are stored only in this AES-256-GCM blob (bound to the bid by AAD)."""
+    nonce = os.urandom(12)
+    plain = json.dumps({"amount_cents": int(amount_cents), "timeline": timeline, "notes": notes, "salt": salt},
+                       separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ct = AESGCM(_key()).encrypt(nonce, plain, _aad(contract_id, bid_id, supplier_id))
+    return "v1." + base64.urlsafe_b64encode(nonce + ct).decode("ascii")
+
+
+def open_doc(b: dict) -> dict:
+    """Return the bid with its sealed fields decrypted. Raises on a wrong key or a tampered blob."""
+    if "enc" not in b:
+        return b
+    blob = base64.urlsafe_b64decode(b["enc"].split(".", 1)[1])
+    plain = AESGCM(_key()).decrypt(blob[:12], blob[12:], _aad(b["contract_id"], b["bid_id"], b["supplier_id"]))
+    return {**b, **json.loads(plain.decode("utf-8"))}
+
+
+def open_if_revealed(b: dict) -> dict:
+    """What normal code paths read: sealed fields exist on the object only once the bid is revealed."""
+    return open_doc(b) if b.get("revealed") else b
 
 
 def canonical_bid(contract_id: str, supplier_id: str, amount_cents: int, timeline: str, notes: str, salt: str) -> str:
@@ -101,7 +165,10 @@ async def verify_chain(db, contract_id: str) -> dict:
         row = {"bid_id": b["bid_id"], "chain_fingerprint": chain_fps.get(b["bid_id"]),
                "record_fingerprint": b["fingerprint"], "recomputed": None}
         if b.get("revealed"):
-            row["recomputed"] = fingerprint_of_doc(b)
+            try:
+                row["recomputed"] = fingerprint_of_doc(open_doc(b))
+            except Exception:
+                row["recomputed"] = "undecryptable"
         row["ok"] = (row["chain_fingerprint"] == row["record_fingerprint"]
                      and (row["recomputed"] is None or row["recomputed"] == row["record_fingerprint"]))
         bid_checks.append(row)
@@ -122,20 +189,27 @@ def is_revealed(contract: dict) -> bool:
 
 
 async def _finish_reveal(db, contract_id: str) -> None:
-    """Idempotent: publish amounts, mark bids revealed, append the reveal event once."""
+    """Idempotent: publish this round's amounts, mark its bids revealed, append the reveal event once."""
     cur = await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
     if not cur or is_revealed(cur):
         return
-    bids = await db.bids.find({"contract_id": contract_id}, {"_id": 0}).sort("created_at", 1).to_list(10000)
+    rnd = cur.get("round", 1)
+    bids = await db.bids.find({"contract_id": contract_id, "revealed": False}, {"_id": 0}).sort("created_at", 1).to_list(10000)
     revealed = []
     for b in bids:
-        ok = fingerprint_of_doc(b) == b["fingerprint"]
+        o = open_doc(b)
+        ok = fingerprint_of_doc(o) == b["fingerprint"]
         await db.bids.update_one({"bid_id": b["bid_id"]}, {"$set": {"revealed": True, "hash_verified": ok, "hash_verified_at": now_iso()}})
-        revealed.append({"bid_id": b["bid_id"], "supplier_id": b["supplier_id"], "amount_cents": b["amount_cents"],
-                         "timeline": b["timeline"], "notes": b["notes"], "salt": b["salt"], "fingerprint": b["fingerprint"]})
-    if not await db.chain_events.find_one({"contract_id": contract_id, "type": "reveal"}):
-        await append_event(db, contract_id, "reveal", {"bids": revealed})
+        revealed.append({"bid_id": b["bid_id"], "supplier_id": b["supplier_id"], "amount_cents": o["amount_cents"],
+                         "timeline": o["timeline"], "notes": o["notes"], "salt": o["salt"], "fingerprint": b["fingerprint"]})
+    if not await db.chain_events.find_one({"contract_id": contract_id, "type": "reveal", "payload.round": rnd}):
+        await append_event(db, contract_id, "reveal", {"round": rnd, "bids": revealed})
     await db.contracts.update_one({"contract_id": contract_id}, {"$set": {"revealed_at": now_iso()}})
+    if ON_REVEAL:
+        try:
+            await ON_REVEAL(db, contract_id, rnd)
+        except Exception as e:  # emails must never block a reveal
+            logger.error(f"post-reveal hook failed: {e}")
 
 
 async def close_request(db, contract_id: str, reason: str) -> dict:
@@ -148,9 +222,9 @@ async def close_request(db, contract_id: str, reason: str) -> dict:
         fresh = await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
         if fresh.get("status") in ("posted", "matched", "bidding"):
             await db.contracts.update_one({"contract_id": contract_id}, {"$set": {"status": "closed"}})
-        bids = await db.bids.find({"contract_id": contract_id}, {"_id": 0}).to_list(10000)
+        bids = await db.bids.find({"contract_id": contract_id, "revealed": False}, {"_id": 0}).to_list(10000)
         await append_event(db, contract_id, "close", {
-            "closed_at": ts, "reason": reason, "bid_count": len(bids),
+            "round": fresh.get("round", 1), "closed_at": ts, "reason": reason, "bid_count": len(bids),
             "fingerprints": sorted(b["fingerprint"] for b in bids)})
     await _finish_reveal(db, contract_id)
     return await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
@@ -176,16 +250,18 @@ async def sweep_closing(db) -> int:
 
 def bid_view(b: dict, contract: dict, viewer_id: Optional[str], viewer_role: Optional[str]) -> dict:
     """The ONLY shape bids leave the server in. Hidden fields are absent, not nulled by the client."""
-    revealed = is_revealed(contract) and b.get("revealed")
+    # A bid is public once ITS round was revealed. Round-1 bids stay public while round 2 is sealed.
+    revealed = bool(b.get("revealed")) and (is_revealed(contract) or b.get("round", 1) < contract.get("round", 1))
     privileged = viewer_role == "admin" or viewer_id == contract["buyer_id"] or viewer_id == b["supplier_id"]
     out = {"bid_id": b["bid_id"], "contract_id": b["contract_id"], "fingerprint": b["fingerprint"],
            "status": b["status"], "simulated": b.get("simulated", False), "valid": b.get("valid", False),
-           "created_at": b["created_at"], "sealed": not revealed,
+           "created_at": b["created_at"], "sealed": not revealed, "round": b.get("round", 1),
            "supplier_id": None, "supplier_name": None,
            "amount": None, "timeline": None, "notes": None, "salt": None, "hash_verified": None}
     if revealed or privileged:
         out["supplier_id"], out["supplier_name"] = b["supplier_id"], b["supplier_name"]
     if revealed:
+        b = open_doc(b)
         out.update(amount=b["amount_cents"] / 100, timeline=b["timeline"], notes=b["notes"], salt=b["salt"],
                    hash_verified=b.get("hash_verified"))
     return out

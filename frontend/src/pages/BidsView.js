@@ -57,6 +57,11 @@ const BidsView = () => {
   const [form, setForm] = useState({ bidId: '', po: '', tax: '' });
   const [msg, setMsg] = useState('');
   const [now, setNow] = useState(Date.now());
+  const [proposal, setProposal] = useState(null);
+  const [outreachState, setOutreachState] = useState(null);
+  const [picked, setPicked] = useState({});
+  const [roundHours, setRoundHours] = useState('24');
+  const userRef = React.useRef(null);
 
   const load = useCallback(async () => {
     const [cRes, bRes, mRes, vRes, aRes] = await Promise.all([
@@ -66,18 +71,29 @@ const BidsView = () => {
       api(`/map/vendors?contract_id=${contractId}`),
       api(`/contracts/${contractId}/award`)
     ]);
-    if (cRes.ok) setContract(await cRes.json());
+    const cData = cRes.ok ? await cRes.json() : null;
+    if (cData) setContract(cData);
     if (bRes.ok) setBids(await bRes.json());
     if (mRes.ok) setMatches(await mRes.json());
     if (vRes.ok) setVendors((await vRes.json()).vendors);
     setAward(aRes.ok ? await aRes.json() : null);
+    const me = userRef.current;
+    if (me && cData) {
+      if (cData.buyer_id === me.user_id) {
+        const [p, o] = await Promise.all([api(`/contracts/${contractId}/outreach/proposal`), api(`/contracts/${contractId}/outreach`)]);
+        if (p.ok) setProposal(await p.json());
+        if (o.ok) setOutreachState(await o.json());
+      }
+    }
   }, [contractId]);
 
   useEffect(() => {
     (async () => {
       const u = await api('/auth/me');
       if (!u.ok) { navigate('/'); return; }
-      setUser(await u.json());
+      const me = await u.json();
+      userRef.current = me;
+      setUser(me);
       await load();
       setLoading(false);
     })();
@@ -111,9 +127,25 @@ const BidsView = () => {
     await post(`/simulate/bid/${contractId}?vendor_index=${idx}`);
     load();
   };
+  const approveOutreach = async () => {
+    const ids = Object.keys(picked).filter((k) => picked[k]);
+    if (!ids.length) { setMsg('Tick at least one provider'); return; }
+    const r = await post(`/contracts/${contractId}/outreach/approve`, { supplier_ids: ids });
+    const d = await r.json();
+    setMsg(r.ok ? `Approved ${ids.length}: ${d.results.map((x) => x.status).join(', ')}` : (d.detail || 'Could not send'));
+    setPicked({});
+    load();
+  };
+  const openRoundTwo = async () => {
+    const close_at = new Date(Date.now() + parseFloat(roundHours) * 3600 * 1000).toISOString();
+    const r = await post(`/contracts/${contractId}/round-two`, { close_at });
+    const d = await r.json();
+    setMsg(r.ok ? 'Best-and-final round opened. Every round-1 bidder got the same notice.' : (typeof d.detail === 'string' ? d.detail : 'Could not open round two'));
+    load();
+  };
   const runVerify = async () => {
     const out = {};
-    for (const b of bids) {
+    for (const b of bids.filter((x) => !x.sealed)) {
       try { out[b.bid_id] = (await recomputeFingerprint(contractId, b)) === b.fingerprint; } catch (e) { out[b.bid_id] = false; }
     }
     setVerify(out);
@@ -173,6 +205,7 @@ const BidsView = () => {
           </p>
           <p className="text-sm mt-1" data-testid="close-countdown" style={{ color: 'var(--text)' }}>
             <LockKey size={14} style={{ display: 'inline', marginRight: 4 }} />
+            {contract?.round === 2 && <strong>Best-and-final round (2). </strong>}
             {revealed ? 'Closed. Bids revealed.' : `Bids sealed. Closes ${new Date(contract.close_at).toLocaleString()} (${countdown})`}
           </p>
           <p className="text-sm mt-1">
@@ -218,11 +251,75 @@ const BidsView = () => {
           </div>
         )}
 
+        {/* OUTREACH: buyer approves the list, then (and only then) emails go out */}
+        {isOwner && proposal && !contract?.closed_at && contract?.round === 1 && (
+          <div className="card p-5" data-testid="outreach-panel">
+            <h3 className="text-base font-semibold mb-1" style={{ color: 'var(--text)' }}>Proposed providers to contact</h3>
+            <p className="text-xs mb-3" style={{ color: 'var(--muted)' }}>
+              Nothing is sent until you approve. One email per provider, with an opt-out link and a one-time sealed-bid link.
+              {proposal.mode === 'shown_on_screen' ? ' No email key is set, so emails are shown below instead of sent.' : ` Sends only to the ${proposal.allowlist_size} allowlisted address(es).`}
+            </p>
+            <table className="w-full text-sm" style={{ color: 'var(--text)' }}>
+              <tbody>
+                {proposal.providers.map((p, i) => (
+                  <tr key={p.supplier_id} className="border-t" style={{ borderColor: 'var(--border)' }} data-testid={`outreach-row-${i}`}>
+                    <td className="py-1"><input type="checkbox" disabled={!p.selectable} checked={!!picked[p.supplier_id]}
+                      onChange={(e) => setPicked({ ...picked, [p.supplier_id]: e.target.checked })} data-testid={`outreach-pick-${i}`} /></td>
+                    <td>{p.name}</td><td>{p.location}</td>
+                    <td>{p.has_email ? p.email_masked : 'no email on file'}</td>
+                    <td>{p.contact_status ? `contacted: ${p.contact_status}` : (p.opted_out ? 'opted out, will be skipped' : '')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <button onClick={approveOutreach} data-testid="outreach-approve-button" className="mt-3 px-4 py-2 rounded-xl text-sm font-medium text-white"
+              style={{ backgroundColor: 'var(--primary)' }}>Approve and send</button>
+          </div>
+        )}
+
+        {isOwner && revealed && contract?.round === 1 && !award && bids.length > 0 && (
+          <div className="card p-5" data-testid="round-two-panel">
+            <h3 className="text-base font-semibold mb-1" style={{ color: 'var(--text)' }}>Best-and-final round</h3>
+            <p className="text-xs mb-3" style={{ color: 'var(--muted)' }}>
+              One extra round, once. Every round-1 bidder gets identical information (including the lowest round-1 bid) and the new close time.
+              Round-2 bids are sealed and fingerprinted the same way.
+            </p>
+            <label className="text-sm" style={{ color: 'var(--muted)' }}>Hours until round 2 closes </label>
+            <input type="number" min="0.01" step="any" value={roundHours} onChange={(e) => setRoundHours(e.target.value)} data-testid="round-hours-input" style={{ width: 90 }} />
+            <button onClick={openRoundTwo} data-testid="round-two-button" className="ml-3 px-4 py-2 rounded-xl text-sm font-medium border"
+              style={{ borderColor: 'var(--border)', color: 'var(--text)' }}>Open round 2</button>
+          </div>
+        )}
+
+        {isOwner && outreachState && (outreachState.outreach.length > 0 || outreachState.anchors.length > 0) && (
+          <div className="card p-5 text-sm" data-testid="email-log" style={{ color: 'var(--text)' }}>
+            <h3 className="text-base font-semibold mb-2">Emails</h3>
+            {outreachState.outreach.map((o) => (
+              <div key={o.outreach_id} className="mb-2">
+                <strong>{o.kind}{o.round > 1 ? ` r${o.round}` : ''}</strong> to {o.to_masked}: {o.status}
+                {o.screen_email && (
+                  <pre className="text-xs p-2 mt-1 border" style={{ whiteSpace: 'pre-wrap', borderColor: 'var(--border)' }}>
+{`To: ${o.screen_email.to}\nSubject: ${o.screen_email.subject}\n\n${o.screen_email.text}`}</pre>
+                )}
+              </div>
+            ))}
+            {outreachState.anchors.map((a) => (
+              <div key={a.anchor_id} className="mb-2">
+                <strong>anchor r{a.round}</strong> to {a.to_masked}: {a.status} (chain event #{a.anchor_seq}, hash {a.anchor_hash.slice(0, 16)}...)
+                {a.screen_email && (
+                  <pre className="text-xs p-2 mt-1 border" style={{ whiteSpace: 'pre-wrap', borderColor: 'var(--border)' }}>
+{`To: ${a.screen_email.to}\nSubject: ${a.screen_email.subject}\n\n${a.screen_email.text}`}</pre>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* SEALED BIDS */}
         <div className="card p-5" data-testid="bids-table-section">
           <div className="flex items-center justify-between mb-3">
             <h3 className="text-base font-semibold" style={{ color: 'var(--text)' }}>Bids ({bids.length})</h3>
-            {revealed && bids.length > 0 && (
+            {bids.some((x) => !x.sealed) && (
               <button onClick={runVerify} data-testid="verify-button"
                 className="px-3 py-1 rounded-sm text-sm border" style={{ borderColor: 'var(--primary)', color: 'var(--primary)' }}>
                 Verify
@@ -234,13 +331,14 @@ const BidsView = () => {
             <table className="w-full text-sm" style={{ color: 'var(--text)' }}>
               <thead>
                 <tr style={{ color: 'var(--muted)' }} className="text-left">
-                  <th className="py-1">Fingerprint (SHA-256)</th><th>Submitted</th><th>Supplier</th><th>Amount</th><th>Timeline</th><th>Verify</th><th></th>
+                  <th className="py-1">Fingerprint (SHA-256)</th><th>Round</th><th>Submitted</th><th>Supplier</th><th>Amount</th><th>Timeline</th><th>Verify</th><th></th>
                 </tr>
               </thead>
               <tbody>
                 {bids.map((b, i) => (
                   <tr key={b.bid_id} className="border-t" style={{ borderColor: 'var(--border)' }} data-testid={`bid-row-${i}`}>
                     <td className="py-2 mono text-xs" title={b.fingerprint} data-testid={`bid-fingerprint-${i}`}>{b.fingerprint.slice(0, 16)}…{b.fingerprint.slice(-6)}</td>
+                    <td>{b.round}</td>
                     <td>{new Date(b.created_at).toLocaleTimeString()}</td>
                     <td>{b.supplier_name || 'hidden'}{b.simulated ? ' (simulated)' : ''}</td>
                     <td className="mono" data-testid={`bid-amount-${i}`}>{b.sealed ? 'sealed' : money(b.amount)}</td>
@@ -251,7 +349,7 @@ const BidsView = () => {
                         : (b.sealed ? '' : '')}
                     </td>
                     <td>
-                      {revealed && isOwner && !award && (
+                      {revealed && !b.sealed && isOwner && !award && (
                         <label className="text-xs">
                           <input type="radio" name="winner" value={b.bid_id} checked={form.bidId === b.bid_id}
                             onChange={() => setForm({ ...form, bidId: b.bid_id })} data-testid={`pick-winner-${i}`} /> Pick

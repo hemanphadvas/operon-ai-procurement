@@ -11,6 +11,7 @@ import BidsView from './pages/BidsView';
 import Settings from './pages/Settings';
 import Account from './pages/Account';
 import ChainView from './pages/ChainView';
+import InviteBid from './pages/InviteBid';
 import '@/App.css';
 
 function AppRouter() {
@@ -27,6 +28,7 @@ function AppRouter() {
       <Route path='/settings' element={<Settings />} />
       <Route path='/account' element={<Account />} />
       <Route path='/chain/:contractId' element={<ChainView />} />
+      <Route path='/invite/:token' element={<InviteBid />} />
     </Routes>
   );
 }

@@ -19,6 +19,10 @@ import sealed
 import ai_firewall
 from pymongo.errors import DuplicateKeyError
 from fastapi.responses import JSONResponse
+import mailer
+import outreach
+from fastapi.responses import HTMLResponse
+from html import escape as html_escape
 from matching import match_suppliers, in_reach, category_score
 from seed import seed_suppliers, CITY_PRESETS, GOODS_CATEGORIES, SERVICE_CATEGORIES, MARKET_RANGES, market_range
 
@@ -37,6 +41,7 @@ ANTHROPIC_MODEL = os.environ.get('ANTHROPIC_MODEL', 'claude-sonnet-5-5')
 RESEND_API_KEY = os.environ.get('RESEND_API_KEY')
 SENDER_EMAIL = os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev')
 FRONTEND_URL = os.environ.get('FRONTEND_URL', 'http://localhost:3000')
+DEMO_MODE = os.environ.get('OPERON_DEMO_MODE', 'false').lower() == 'true'
 COOKIE_SECURE = os.environ.get('COOKIE_SECURE', 'false').lower() == 'true'
 resend.api_key = RESEND_API_KEY
 billing.configure()
@@ -149,6 +154,7 @@ class Contract(BaseModel):
     closed_at: Optional[str] = None
     revealed_at: Optional[str] = None
     award_id: Optional[str] = None
+    round: int = 1                           # 2 once the buyer opened the best-and-final round
     location: str
     timeline: str
     reach: Reach = Reach(type='global')
@@ -194,6 +200,7 @@ class Bid(BaseModel):
     simulated: bool = False
     valid: bool = False
     sealed: bool = True
+    round: int = 1
     created_at: str
     # Absent (None) until the request closes and bids are revealed
     supplier_id: Optional[str] = None
@@ -203,6 +210,20 @@ class Bid(BaseModel):
     notes: Optional[str] = None
     salt: Optional[str] = None
     hash_verified: Optional[bool] = None
+
+
+class RoundTwoCreate(BaseModel):
+    close_at: datetime
+
+
+class OutreachApprove(BaseModel):
+    supplier_ids: List[str] = Field(min_length=1, max_length=50)
+
+
+class InviteBid(BaseModel):
+    amount: float = Field(gt=0, le=1_000_000_000)
+    timeline: str = Field(max_length=200)
+    notes: str = Field(default="", max_length=2000)
 
 
 class BidCreate(BaseModel):
@@ -411,7 +432,6 @@ async def run_matching(contract_id: str) -> List[dict]:
             "created_at": datetime.now(timezone.utc).isoformat(),
         })
         created.append(match_doc)
-        asyncio.create_task(notify_new_match(s["user_id"], contract_id))
     await db.contracts.update_one({"contract_id": contract_id},
                                   {"$set": {"status": "matched" if created else "posted"}})
     if created:
@@ -445,7 +465,7 @@ async def create_request(contract: ContractCreate, user: User) -> dict:
         "contract_id": f"contract_{uuid.uuid4().hex[:12]}",
         "buyer_id": user.user_id, "buyer_name": user.name, **data,
         "status": "posted", "created_at": now.isoformat(),
-        "closed_at": None, "revealed_at": None,
+        "closed_at": None, "revealed_at": None, "round": 1,
     }
     await db.contracts.insert_one(dict(doc))
     await sealed.append_event(db, doc["contract_id"], "request", {
@@ -512,7 +532,7 @@ async def get_contract_stats(user: User = Depends(current_user)):
     q = {"buyer_id": user.user_id} if user.role == "buyer" else ({} if user.role == "admin" else {"contract_id": None})
     contracts = await db.contracts.find(q, {"_id": 0}).to_list(1000)
     ids = [c["contract_id"] for c in contracts]
-    bids = await db.bids.find({"contract_id": {"$in": ids}}, {"_id": 0}).to_list(1000)
+    bids = await load_bids({"contract_id": {"$in": ids}})
     return {
         "total_contracts": len(contracts),
         "active_bidding": len([c for c in contracts if c["status"] in ["bidding", "matched"]]),
@@ -567,16 +587,34 @@ async def close_now(contract_id: str, user: User = Depends(current_user)):
 
 
 # ---------------------------------------------------------------- bids (sealed until close)
+async def load_bids(query: dict, *, sort: bool = True, include_sealed: bool = False) -> List[dict]:
+    """The only reader of bid documents. Sealed fields are decrypted ONLY for revealed bids, so code that
+    forgot to check the reveal state hits a KeyError instead of leaking. include_sealed is for the AI firewall."""
+    cur = db.bids.find(query, {"_id": 0})
+    if sort:
+        cur = cur.sort("created_at", 1)
+    out = []
+    for b in await cur.to_list(5000):
+        out.append(sealed.open_doc(b) if (include_sealed or b.get("revealed")) else b)
+    return out
+
+
 async def _seal_bid(contract: dict, supplier_id: str, supplier_name: str, amount: float, timeline: str,
-                    notes: str, simulated: bool, valid: bool, created_at: str) -> dict:
+                    notes: str, simulated: bool, valid: bool, created_at: str, via: str = "account") -> dict:
     cents = sealed.amount_to_cents(amount)
     salt = sealed.new_salt()
+    bid_id = f"bid_{uuid.uuid4().hex[:12]}"
+    try:
+        blob = sealed.encrypt_fields(contract["contract_id"], bid_id, supplier_id, cents, timeline, notes, salt)
+    except sealed.SealedKeyMissing as e:
+        logger.error(f"Sealed bids are disabled: {e}")
+        raise HTTPException(status_code=503, detail="Sealed bids are unavailable: encryption key is not configured on the server")
+    # amount, timeline, notes and salt exist ONLY inside `enc` (AES-256-GCM, key from the environment).
     return {
-        "bid_id": f"bid_{uuid.uuid4().hex[:12]}", "contract_id": contract["contract_id"],
-        "supplier_id": supplier_id, "supplier_name": supplier_name,
-        "amount_cents": cents, "timeline": timeline, "notes": notes, "salt": salt,
+        "bid_id": bid_id, "contract_id": contract["contract_id"], "round": contract.get("round", 1),
+        "supplier_id": supplier_id, "supplier_name": supplier_name, "enc": blob,
         "fingerprint": sealed.bid_fingerprint(contract["contract_id"], supplier_id, cents, timeline, notes, salt),
-        "status": "submitted", "simulated": simulated, "valid": valid, "revealed": False,
+        "status": "submitted", "simulated": simulated, "valid": valid, "revealed": False, "via": via,
         "created_at": created_at,
     }
 
@@ -589,9 +627,34 @@ async def _store_bid(contract: dict, doc: dict) -> dict:
         await db.bids.delete_one({"bid_id": doc["bid_id"]})
         raise HTTPException(status_code=409, detail="Bidding is closed")
     await sealed.append_event(db, contract["contract_id"], "bid", {
-        "bid_id": doc["bid_id"], "supplier_id": doc["supplier_id"], "fingerprint": doc["fingerprint"]})
+        "bid_id": doc["bid_id"], "supplier_id": doc["supplier_id"], "fingerprint": doc["fingerprint"],
+        "round": doc["round"], "via": doc.get("via", "account")})
     if cur["status"] in ("matched", "posted"):
         await db.contracts.update_one({"contract_id": contract["contract_id"]}, {"$set": {"status": "bidding"}})
+    return doc
+
+
+async def _submit_real_bid(contract: dict, supplier_id: str, supplier_name: str, amount: float, timeline: str,
+                           notes: str, via: str) -> dict:
+    """Shared by signed-in suppliers and one-time invite links. Contract must already be ensure_closed()."""
+    if sealed.is_closed(contract) or contract["status"] in ("closed", "awarded", "completed"):
+        raise HTTPException(status_code=409, detail="Bidding is closed for this request")
+    rnd = contract.get("round", 1)
+    if rnd > 1 and not await db.bids.find_one({"contract_id": contract["contract_id"], "supplier_id": supplier_id, "round": 1}):
+        raise HTTPException(status_code=403, detail="Only suppliers who bid in round 1 may bid in the best-and-final round")
+    if await db.bids.find_one({"contract_id": contract["contract_id"], "supplier_id": supplier_id, "round": rnd}):
+        raise HTTPException(status_code=409, detail="You already quoted in this round")
+    # A "valid quote": matched supplier, amount > 0 (model-enforced), first quote of the round, open, not simulated.
+    doc = await _seal_bid(contract, supplier_id, supplier_name, amount, timeline, notes,
+                          simulated=False, valid=True, created_at=datetime.now(timezone.utc).isoformat(), via=via)
+    await _store_bid(contract, doc)
+    try:
+        await billing.meter(db, "quote", contract["buyer_id"], doc["bid_id"])
+    except Exception as e:
+        logger.error(f"Quote meter failed: {e}")
+    await log_activity("bid_submitted", supplier_id, {
+        "bid_id": doc["bid_id"], "contract_id": contract["contract_id"], "fingerprint": doc["fingerprint"], "round": rnd})
+    asyncio.create_task(notify_new_bid(contract["buyer_id"], doc["bid_id"]))
     return doc
 
 
@@ -603,24 +666,9 @@ async def create_bid(bid: BidCreate, user: User = Depends(current_user)):
     if not contract:
         raise HTTPException(status_code=404, detail="Contract not found")
     contract = await sealed.ensure_closed(db, contract)
-    if sealed.is_closed(contract) or contract["status"] in ("closed", "awarded", "completed"):
-        raise HTTPException(status_code=409, detail="Bidding is closed for this request")
-    # A "valid quote": from a supplier matched to this request, amount > 0 (model-enforced),
-    # first quote from that supplier, request open, and not simulated.
     if not await db.matches.find_one({"contract_id": bid.contract_id, "supplier_id": user.user_id}):
         raise HTTPException(status_code=403, detail="You were not matched to this request")
-    if await db.bids.find_one({"contract_id": bid.contract_id, "supplier_id": user.user_id}):
-        raise HTTPException(status_code=409, detail="You already quoted on this request")
-    doc = await _seal_bid(contract, user.user_id, user.name, bid.amount, bid.timeline, bid.notes,
-                          simulated=False, valid=True, created_at=datetime.now(timezone.utc).isoformat())
-    await _store_bid(contract, doc)
-    try:
-        await billing.meter(db, "quote", contract["buyer_id"], doc["bid_id"])
-    except Exception as e:
-        logger.error(f"Quote meter failed: {e}")
-    await log_activity("bid_submitted", user.user_id, {
-        "bid_id": doc["bid_id"], "contract_id": bid.contract_id, "fingerprint": doc["fingerprint"]})
-    asyncio.create_task(notify_new_bid(contract["buyer_id"], doc["bid_id"]))
+    doc = await _submit_real_bid(contract, user.user_id, user.name, bid.amount, bid.timeline, bid.notes, via="account")
     return Bid(**sealed.bid_view(doc, contract, user.user_id, user.role))
 
 
@@ -629,14 +677,14 @@ async def get_bids(contract_id: Optional[str] = None, user: User = Depends(curre
     out = []
     if contract_id:
         contract = await _get_owned_contract(contract_id, user)
-        for b in await db.bids.find({"contract_id": contract_id}, {"_id": 0}).sort("created_at", 1).to_list(1000):
+        for b in await load_bids({"contract_id": contract_id}):
             out.append(sealed.bid_view(b, contract, user.user_id, user.role))
     else:
         if user.role == "supplier":
-            bids = await db.bids.find({"supplier_id": user.user_id}, {"_id": 0}).to_list(1000)
+            bids = await load_bids({"supplier_id": user.user_id})
         else:
             ids = [c["contract_id"] for c in await db.contracts.find({"buyer_id": user.user_id}, {"_id": 0}).to_list(1000)]
-            bids = await db.bids.find({"contract_id": {"$in": ids}}, {"_id": 0}).to_list(1000)
+            bids = await load_bids({"contract_id": {"$in": ids}})
         cache = {}
         for b in bids:
             if b["contract_id"] not in cache:
@@ -671,7 +719,7 @@ async def get_bid_recommendations(contract_id: str, user: User = Depends(current
     if not sealed.is_revealed(contract):
         return {"sealed": True, "recommendations": [], "best_match": None,
                 "analysis": f"Bids are sealed until {contract['close_at']}"}
-    bids = await db.bids.find({"contract_id": contract_id}, {"_id": 0}).to_list(1000)
+    bids = await load_bids({"contract_id": contract_id})
     if not bids:
         return {"sealed": False, "recommendations": [], "analysis": "No bids submitted", "best_match": None}
     scored = await _score_bids(contract, bids)
@@ -692,7 +740,7 @@ async def get_supplier_locations(contract_id: str, user: User = Depends(current_
     if not sealed.is_revealed(contract) or user.role == "supplier":
         return {"locations": []}
     locations = []
-    for bid in await db.bids.find({"contract_id": contract_id}, {"_id": 0}).to_list(1000):
+    for bid in await load_bids({"contract_id": contract_id}):
         sp = await db.supplier_profiles.find_one({"user_id": bid["supplier_id"]}, {"_id": 0})
         if sp and sp.get("latitude") is not None and sp.get("longitude") is not None:
             locations.append({"supplier_name": bid["supplier_name"], "latitude": sp["latitude"],
@@ -742,7 +790,6 @@ async def reroute_contract(contract_id: str, reroute: ContractReroute, user: Use
             "supplier_id": supplier_id, "supplier_name": sup["name"] if sup else "Unknown",
             "score": 0, "ai_recommendation": f"Manual reroute by admin: {reroute.reason}",
             "status": "pending", "created_at": datetime.now(timezone.utc).isoformat()})
-        asyncio.create_task(notify_new_match(supplier_id, contract_id))
     return {"message": f"Contract rerouted to {len(reroute.supplier_ids)} suppliers"}
 
 
@@ -788,14 +835,18 @@ async def simulate_bid_submission(contract_id: str, vendor_index: int = 0, user:
     if vendor_index < 0 or vendor_index >= len(matches):
         raise HTTPException(status_code=404, detail="No matched supplier at this index")
     match = matches[vendor_index]
-    existing = await db.bids.find_one({"contract_id": contract_id, "supplier_id": match["supplier_id"]}, {"_id": 0})
+    if contract.get("round", 1) > 1 and not await db.bids.find_one(
+            {"contract_id": contract_id, "supplier_id": match["supplier_id"], "round": 1}):
+        raise HTTPException(status_code=409, detail="Only round-1 bidders can take part in the best-and-final round")
+    existing = await db.bids.find_one({"contract_id": contract_id, "supplier_id": match["supplier_id"],
+                                       "round": contract.get("round", 1)}, {"_id": 0})
     if existing:
         return {"message": "Bid already submitted", "bid": sealed.bid_view(existing, contract, user.user_id, user.role)}
     doc = await _seal_bid(
         contract, match["supplier_id"], match["supplier_name"],
         round(contract["target_price"] * (0.9 + 0.04 * vendor_index), 2), contract["timeline"],
         "Simulated supplier bid (demo data, not a real offer)", simulated=True, valid=False,
-        created_at=datetime.now(timezone.utc).isoformat())
+        created_at=datetime.now(timezone.utc).isoformat(), via="simulated")
     await _store_bid(contract, doc)
     await db.matches.update_one({"match_id": match["match_id"]}, {"$set": {"status": "bid_submitted"}})
     await log_activity("bid_submitted", match["supplier_id"], {
@@ -828,7 +879,7 @@ async def _scope_contract_ids(user: User) -> List[str]:
 async def get_live_metrics(user: User = Depends(current_user)):
     ids = await _scope_contract_ids(user)
     contracts = await db.contracts.find({"contract_id": {"$in": ids}}, {"_id": 0}).to_list(1000)
-    bids = await db.bids.find({"contract_id": {"$in": ids}}, {"_id": 0}).to_list(1000)
+    bids = await load_bids({"contract_id": {"$in": ids}})
     total_invites = await db.vendor_invitations.count_documents({"contract_id": {"$in": ids}})
     revealed = [b for b in bids if b.get("revealed")]       # sealed amounts never enter an average
     avg_bid = sum(b["amount_cents"] for b in revealed) / 100 / len(revealed) if revealed else None
@@ -861,7 +912,7 @@ async def get_best_supplier(contract_id: str, user: User = Depends(current_user)
         raise HTTPException(status_code=403, detail="Not authorized")
     if not sealed.is_revealed(contract):
         return {"best_supplier": None, "score": 0, "reason": "Bids are sealed until close"}
-    bids = await db.bids.find({"contract_id": contract_id}, {"_id": 0}).to_list(1000)
+    bids = await load_bids({"contract_id": contract_id})
     if not bids:
         return {"best_supplier": None, "score": 0, "reason": "No bids received"}
     best = (await _score_bids(contract, bids))[0]
@@ -996,7 +1047,7 @@ async def _public_contract(contract_id: str) -> dict:
 async def public_fingerprints(contract_id: str):
     """No login needed. Only commitments are public: the amounts stay hidden until close."""
     c = await _public_contract(contract_id)
-    bids = await db.bids.find({"contract_id": contract_id}, {"_id": 0}).sort("created_at", 1).to_list(1000)
+    bids = await load_bids({"contract_id": contract_id})
     chain = await sealed.verify_chain(db, contract_id)
     return {"contract_id": contract_id, "type": c["type"], "close_at": c["close_at"],
             "closed": sealed.is_closed(c), "revealed": sealed.is_revealed(c),
@@ -1018,7 +1069,7 @@ async def verify_bids(contract_id: str, user: User = Depends(current_user)):
     if not sealed.is_revealed(contract):
         raise HTTPException(status_code=409, detail="Bids are still sealed")
     rows = []
-    for b in await db.bids.find({"contract_id": contract_id}, {"_id": 0}).to_list(1000):
+    for b in await load_bids({"contract_id": contract_id}):
         recomputed = sealed.fingerprint_of_doc(b)
         rows.append({"bid_id": b["bid_id"], "published_fingerprint": b["fingerprint"],
                      "recomputed": recomputed, "match": recomputed == b["fingerprint"]})
@@ -1056,8 +1107,9 @@ async def trust_card(supplier_id: str, contract_id: str, user: User = Depends(cu
     cat, cat_name = category_score(contract, prof)
     checks.append({"check": "Offers the requested category", "status": "passed" if cat > 0 else "failed",
                    "detail": cat_name or "no matching category in offers", "ran_at": ran})
-    bid = await db.bids.find_one({"contract_id": contract_id, "supplier_id": supplier_id}, {"_id": 0})
-    if bid and sealed.is_revealed(contract) and bid.get("revealed"):
+    mine = await load_bids({"contract_id": contract_id, "supplier_id": supplier_id})
+    bid = mine[-1] if mine else None
+    if bid and bid.get("revealed"):
         match = sealed.fingerprint_of_doc(bid) == bid["fingerprint"]
         checks.append({"check": "Bid matches its published fingerprint", "status": "passed" if match else "failed",
                        "detail": "recomputed from the revealed fields", "ran_at": ran})
@@ -1076,10 +1128,11 @@ async def trust_card(supplier_id: str, contract_id: str, user: User = Depends(cu
 
 # ---------------------------------------------------------------- AI suggestions (firewalled)
 async def _firewalled_ai(contract: dict, system: str, prompt: str) -> dict:
-    bids = await db.bids.find({"contract_id": contract["contract_id"]}, {"_id": 0}).to_list(1000)
     try:
+        # the one place sealed bids are decrypted for a defensive reason: to know exactly what must NOT be in a prompt
+        bids = await load_bids({"contract_id": contract["contract_id"]}, include_sealed=True)
         ai_firewall.assert_clean([system, prompt], ai_firewall.forbidden_values(contract, bids))
-    except ai_firewall.FirewallViolation as e:
+    except (ai_firewall.FirewallViolation, sealed.SealedKeyMissing) as e:
         logger.error(f"AI firewall blocked a prompt: {e}")
         return {"ai_text": None, "ai_withheld_by_firewall": True}
     return {"ai_text": await llm_text(system, prompt), "ai_withheld_by_firewall": False}
@@ -1183,9 +1236,12 @@ async def award_contract(contract_id: str, body: AwardCreate, user: User = Depen
         raise HTTPException(status_code=409, detail="Bids are sealed until the request closes. Close it first.")
     if contract.get("award_id"):
         raise HTTPException(status_code=409, detail="Already awarded")
-    bid = await db.bids.find_one({"bid_id": body.bid_id, "contract_id": contract_id}, {"_id": 0})
-    if not bid:
+    found = await load_bids({"bid_id": body.bid_id, "contract_id": contract_id})
+    if not found:
         raise HTTPException(status_code=404, detail="Bid not found on this request")
+    bid = found[0]
+    if not bid.get("revealed"):
+        raise HTTPException(status_code=409, detail="That bid is still sealed")
     award = {
         "award_id": f"award_{uuid.uuid4().hex[:12]}", "contract_id": contract_id, "bid_id": bid["bid_id"],
         "buyer_id": contract["buyer_id"], "buyer_name": contract["buyer_name"],
@@ -1211,10 +1267,12 @@ async def award_contract(contract_id: str, body: AwardCreate, user: User = Depen
         "award_id": award["award_id"], "bid_id": bid["bid_id"], "supplier_id": bid["supplier_id"],
         "amount_cents": bid["amount_cents"], "fee_cents": award["fee_cents"]})
     now = datetime.now(timezone.utc).isoformat()
-    for b in await db.bids.find({"contract_id": contract_id}, {"_id": 0}).to_list(1000):
-        won = b["bid_id"] == bid["bid_id"]
+    bidders = {}
+    for b in await load_bids({"contract_id": contract_id}):
+        bidders[b["supplier_id"]] = bidders.get(b["supplier_id"], False) or b["bid_id"] == bid["bid_id"]
+    for supplier_id, won in bidders.items():          # one notice per supplier, even with two rounds of bids
         await db.inbox.insert_one({
-            "inbox_id": f"inbox_{uuid.uuid4().hex[:12]}", "user_id": b["supplier_id"], "contract_id": contract_id,
+            "inbox_id": f"inbox_{uuid.uuid4().hex[:12]}", "user_id": supplier_id, "contract_id": contract_id,
             "type": "bid_won" if won else "bid_lost", "read": False, "created_at": now,
             "message": (f"You won '{contract['product']}'." if won else
                         f"Your bid on '{contract['product']}' was not selected.")})
@@ -1245,6 +1303,199 @@ async def retry_award_invoice(award_id: str, user: User = Depends(current_user))
     return inv
 
 
+# ---------------------------------------------------------------- approved outreach (buyer approves, then we send)
+async def _owned_by_buyer(contract_id: str, user: User) -> dict:
+    c = await _get_owned_contract(contract_id, user)
+    if c["buyer_id"] != user.user_id:
+        raise HTTPException(status_code=403, detail="Only the buyer can do this")
+    return c
+
+
+@api_router.get("/contracts/{contract_id}/outreach/proposal")
+async def outreach_proposal(contract_id: str, user: User = Depends(current_user)):
+    """The proposed provider list. Nothing is sent by reading it."""
+    c = await _owned_by_buyer(contract_id, user)
+    rows = []
+    for m in await db.matches.find({"contract_id": contract_id}, {"_id": 0}).sort("score", -1).to_list(100):
+        email = await outreach.contact_email(db, m["supplier_id"])
+        prof = await db.supplier_profiles.find_one({"user_id": m["supplier_id"]}, {"_id": 0}) or {}
+        sent = await db.outreach.find_one({"contract_id": contract_id, "supplier_id": m["supplier_id"], "kind": "invite"}, {"_id": 0})
+        opted = bool(email) and await outreach.is_opted_out(db, email)
+        rows.append({"supplier_id": m["supplier_id"], "name": m["supplier_name"], "score": m["score"],
+                     "distance_km": m.get("distance_km"), "location": prof.get("location"),
+                     "has_email": bool(email), "email_masked": mailer.mask(email) if email else None,
+                     "opted_out": opted, "already_contacted": bool(sent),
+                     "contact_status": sent["status"] if sent else None,
+                     "selectable": bool(email) and not opted and not sent})
+    approval = await db.outreach_approvals.find({"contract_id": contract_id}, {"_id": 0}).to_list(50)
+    return {"contract_id": contract_id, "providers": rows, "approvals": approval,
+            "mode": "email" if mailer.api_key() else "shown_on_screen",
+            "allowlist_size": len(mailer.allowlist()),
+            "note": "Nothing is sent until you approve. Emails go only to OPERON_EMAIL_ALLOWLIST addresses; without an email key they are shown on screen."}
+
+
+@api_router.post("/contracts/{contract_id}/outreach/approve")
+async def outreach_approve(contract_id: str, body: OutreachApprove, user: User = Depends(current_user)):
+    c = await _owned_by_buyer(contract_id, user)
+    if sealed.is_closed(c) or c.get("round", 1) > 1:
+        raise HTTPException(status_code=409, detail="Outreach is only possible while round 1 is open")
+    ids = list(dict.fromkeys(body.supplier_ids))
+    matched = {m["supplier_id"] for m in await db.matches.find({"contract_id": contract_id}, {"_id": 0}).to_list(500)}
+    unknown = [i for i in ids if i not in matched]
+    if unknown:
+        raise HTTPException(status_code=422, detail="Only providers on the proposed list can be approved")
+    approval = {"approval_id": f"appr_{uuid.uuid4().hex[:12]}", "contract_id": contract_id, "supplier_ids": ids,
+                "approved_by": user.user_id, "approved_at": datetime.now(timezone.utc).isoformat()}
+    await db.outreach_approvals.insert_one(dict(approval))
+    await sealed.append_event(db, contract_id, "outreach_approved", {
+        "approval_id": approval["approval_id"], "providers": sorted(outreach.provider_ref(contract_id, i) for i in ids)})
+    results = [await outreach.send_outreach(db, c, i, kind="invite", rnd=1) for i in ids]
+    return {"approval_id": approval["approval_id"], "results": results}
+
+
+@api_router.get("/contracts/{contract_id}/outreach")
+async def outreach_status(contract_id: str, user: User = Depends(current_user)):
+    await _owned_by_buyer(contract_id, user)
+    drop = {"_id": 0, "token_hash": 0, "optout_hash": 0, "email_hash": 0}
+    return {"outreach": await db.outreach.find({"contract_id": contract_id}, drop).sort("created_at", 1).to_list(500),
+            "anchors": await db.anchors.find({"contract_id": contract_id}, {"_id": 0}).sort("created_at", 1).to_list(500)}
+
+
+@api_router.post("/contracts/{contract_id}/anchors/retry")
+async def anchors_retry(contract_id: str, user: User = Depends(current_user)):
+    c = await _owned_by_buyer(contract_id, user)
+    return {"results": await outreach.send_anchors(db, contract_id, c.get("round", 1), retry=True)}
+
+
+async def _anchor_hook(db_, contract_id: str, rnd: int):
+    await outreach.send_anchors(db_, contract_id, rnd)
+
+
+sealed.ON_REVEAL = _anchor_hook
+
+
+# ---------------------------------------------------------------- one-time bid links (no sign-up)
+async def _invite_state(token: str):
+    doc = await outreach.invite_by_token(db, token)
+    if not doc or doc["status"] not in ("sent", "shown_on_screen"):
+        raise HTTPException(status_code=404, detail="This link is not valid")
+    contract = await db.contracts.find_one({"contract_id": doc["contract_id"]}, {"_id": 0})
+    contract = await sealed.ensure_closed(db, contract)
+    if await db.optouts.find_one({"email_hash": doc["email_hash"]}):
+        state = "opted_out"
+    elif doc.get("used_at"):
+        state = "used"
+    elif sealed.is_closed(contract) or contract.get("round", 1) != doc["round"]:
+        state = "closed"
+    else:
+        state = "open"
+    return doc, contract, state
+
+
+@api_router.get("/invite/{token}")
+async def invite_info(token: str):
+    doc, contract, state = await _invite_state(token)
+    out = {"state": state, "round": doc["round"], "request": outreach.public_request(contract),
+           "hash_spec": "sha256(JSON.stringify([\"operon-bid-v1\", contract_id, supplier_id, amount_cents, timeline, notes, salt]))",
+           "chain_url": f"{outreach.frontend_url()}/chain/{contract['contract_id']}"}
+    if doc.get("bid_id"):
+        bid = (await load_bids({"bid_id": doc["bid_id"]}))[0]
+        out["my_bid"] = sealed.bid_view(bid, contract, bid["supplier_id"], "supplier")
+    return out
+
+
+@api_router.post("/invite/{token}/bid")
+async def invite_bid(token: str, body: InviteBid):
+    doc, contract, state = await _invite_state(token)
+    if state != "open":
+        raise HTTPException(status_code=409, detail={"used": "This link was already used for a bid",
+                                                     "closed": "Bidding is closed for this link",
+                                                     "opted_out": "This address opted out"}[state])
+    if not await outreach.claim_token(db, doc):
+        raise HTTPException(status_code=409, detail="This link was already used for a bid")
+    try:
+        u = await db.users.find_one({"user_id": doc["supplier_id"]}, {"_id": 0}) or {}
+        bid = await _submit_real_bid(contract, doc["supplier_id"], u.get("name") or "Invited supplier",
+                                     body.amount, body.timeline, body.notes, via="invite_link")
+    except BaseException:
+        await outreach.release_token(db, doc)      # the bid was not stored, so the link stays usable
+        raise
+    await db.outreach.update_one({"outreach_id": doc["outreach_id"]}, {"$set": {"bid_id": bid["bid_id"]}})
+    head = (await sealed.verify_chain(db, contract["contract_id"]))
+    return {"bid_id": bid["bid_id"], "round": bid["round"], "fingerprint": bid["fingerprint"],
+            "receipt": "Keep the fingerprint. After the close time the amount and salt are revealed and anyone can recompute it.",
+            "chain_head_after_bid": head["head"], "chain_length": head["length"]}
+
+
+_PAGE = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+         "<body style='font-family:sans-serif;max-width:520px;margin:48px auto;padding:0 16px'>{}</body>")
+
+
+@api_router.get("/outreach/optout/{token}", response_class=HTMLResponse)
+async def optout_page(token: str):
+    """GET changes nothing (mail scanners prefetch links); the button POSTs."""
+    if not await db.outreach.find_one({"optout_hash": outreach.token_hash(token)}):
+        return HTMLResponse(_PAGE.format("<h3>Link not recognised</h3>"), status_code=404)
+    return HTMLResponse(_PAGE.format(
+        "<h3>Opt out of Operon emails</h3><p>Press the button and we will not email this address again.</p>"
+        f"<form method=post action='{html_escape('/api/outreach/optout/' + token)}'><button type=submit>Opt out</button></form>"))
+
+
+@api_router.post("/outreach/optout/{token}", response_class=HTMLResponse)
+async def optout_do(token: str):
+    res = await outreach.record_optout(db, token)
+    if not res:
+        return HTMLResponse(_PAGE.format("<h3>Link not recognised</h3>"), status_code=404)
+    return HTMLResponse(_PAGE.format("<h3>Done</h3><p>This address will not receive further Operon emails.</p>"))
+
+
+# ---------------------------------------------------------------- best-and-final round
+@api_router.post("/contracts/{contract_id}/round-two")
+async def open_round_two(contract_id: str, body: RoundTwoCreate, user: User = Depends(current_user)):
+    c = await _owned_by_buyer(contract_id, user)
+    if c.get("award_id") or c["status"] == "completed":
+        raise HTTPException(status_code=409, detail="Already awarded")
+    if not sealed.is_revealed(c):
+        raise HTTPException(status_code=409, detail="Round 1 bids are still sealed. A second round can only follow the reveal.")
+    if c.get("round", 1) != 1:
+        raise HTTPException(status_code=409, detail="Only one extra round is allowed")
+    now = datetime.now(timezone.utc)
+    new_close = body.close_at if body.close_at.tzinfo else body.close_at.replace(tzinfo=timezone.utc)
+    if new_close <= now + timedelta(seconds=30) or new_close > now + timedelta(days=30):
+        raise HTTPException(status_code=422, detail="close_at must be between 30 seconds and 30 days from now")
+    round1 = await load_bids({"contract_id": contract_id, "round": 1})
+    if not round1:
+        raise HTTPException(status_code=409, detail="No bids in round 1, nobody to ask again")
+    notice = outreach.build_round_notice(c, round1, new_close.isoformat())
+    won = await db.contracts.find_one_and_update(
+        {"contract_id": contract_id, "round": 1, "revealed_at": {"$ne": None}, "status": {"$ne": "completed"}},
+        {"$set": {"round": 2, "close_at": new_close.isoformat(), "closed_at": None, "revealed_at": None,
+                  "close_reason": None, "status": "bidding", "round_two_opened_at": now.isoformat(),
+                  "round1": {"close_at": c["close_at"], "closed_at": c["closed_at"], "revealed_at": c["revealed_at"]}}})
+    if not won:
+        raise HTTPException(status_code=409, detail="Round two was just opened or the request changed")
+    bidders = list(dict.fromkeys(b["supplier_id"] for b in round1))
+    await sealed.append_event(db, contract_id, "round_open", {
+        "round": 2, "new_close_at": new_close.isoformat(), "notice": notice, "notice_hash": notice["notice_hash"],
+        "bidders": sorted(outreach.provider_ref(contract_id, i) for i in bidders)})
+    fresh = await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
+    real = [b for b in bidders if not any(x["supplier_id"] == b and x.get("simulated") for x in round1)]
+    sent = await outreach.notify_round_two(db, fresh, notice, real)
+    return {"round": 2, "close_at": fresh["close_at"], "notice": notice, "notifications": sent,
+            "simulated_bidders_not_notified": len(bidders) - len(real)}
+
+
+# ---------------------------------------------------------------- demo reset
+@api_router.post("/admin/demo-reset")
+async def admin_demo_reset(user: User = Depends(current_user)):
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admins only")
+    if not DEMO_MODE:
+        raise HTTPException(status_code=403, detail="Demo reset is disabled: set OPERON_DEMO_MODE=true on a demo deployment")
+    import demo
+    return await demo.reset_demo(db, keep_user_ids={user.user_id})
+
+
 # ---------------------------------------------------------------- in-app notifications
 @api_router.get("/inbox")
 async def get_inbox(user: User = Depends(current_user)):
@@ -1268,31 +1519,20 @@ async def health():
         mongo_ok = False
     body = {"status": "ok" if mongo_ok else "degraded", "mongo": mongo_ok,
             "stripe_configured": bool(stripe.api_key), "anthropic_configured": bool(ANTHROPIC_API_KEY),
+            "sealed_key_configured": sealed.key_configured(),
+            "email_mode": ("allowlisted_send" if mailer.api_key() else "shown_on_screen"),
+            "email_allowlist_size": len(mailer.allowlist()),
+            "demo_mode": DEMO_MODE,
             "version": os.environ.get("APP_VERSION", "dev")}
     return JSONResponse(body, status_code=200 if mongo_ok else 503)
 
 
 # ---------------------------------------------------------------- notifications
 async def _send_email(to: str, subject: str, html: str):
-    if RESEND_API_KEY and RESEND_API_KEY != "re_your_api_key_here":
-        await asyncio.to_thread(resend.Emails.send, {"from": SENDER_EMAIL, "to": [to], "subject": subject, "html": html})
-
-
-async def notify_new_match(supplier_id: str, contract_id: str):
-    try:
-        supplier = await db.users.find_one({"user_id": supplier_id}, {"_id": 0})
-        contract = await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
-        if not supplier or not contract or supplier.get("seeded"):
-            return
-        pref = await db.notification_preferences.find_one({"user_id": supplier_id}, {"_id": 0})
-        if (pref["mode"] if pref else "real-time") != "real-time":
-            return
-        await _send_email(supplier["email"], "New request on Operon", (
-            f"<h2>New request matched to your profile</h2><p>{supplier['name']}, a buyer posted: "
-            f"<b>{contract['product']}</b> ({contract['type']}), quantity/hours {contract['quantity_or_hours']}, "
-            f"target price USD {contract['target_price']}, timeline {contract['timeline']}. Log in to bid.</p>"))
-    except Exception as e:
-        logger.error(f"Notification failed: {e}")
+    """All account emails go through mailer: allowlist enforced, nothing sent without a key."""
+    res = await mailer.send(to, subject, html)
+    if res["status"] not in ("sent", "shown_on_screen"):
+        logger.info(f"Account email not sent: {res['status']}")
 
 
 async def notify_new_bid(buyer_id: str, bid_id: str):
@@ -1361,6 +1601,12 @@ async def startup():
     await db.credit_notes.create_index("contract_id", unique=True)
     await db.chain_events.create_index([("contract_id", 1), ("seq", 1)], unique=True)
     await db.awards.create_index("contract_id", unique=True)
+    await db.outreach.create_index([("contract_id", 1), ("supplier_id", 1), ("kind", 1), ("round", 1)], unique=True)
+    await db.outreach.create_index("token_hash")
+    await db.optouts.create_index("email_hash", unique=True)
+    await db.anchors.create_index([("contract_id", 1), ("round", 1), ("recipient", 1)], unique=True)
+    if not sealed.key_configured():
+        logger.error("OPERON_SEALED_KEY is missing or invalid: bids will be refused until it is set")
     global _sla_task, _close_task
     close_interval = int(os.environ.get("OPERON_CLOSE_SWEEP_SECONDS", "30"))
     if close_interval > 0:

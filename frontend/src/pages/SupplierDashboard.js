@@ -336,7 +336,7 @@ const SupplierDashboard = () => {
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label>Capacity (units)</label>
+                  <label>Capacity (units, or hours for services)</label>
                   <input
                     data-testid="profile-capacity-input"
                     type="number"

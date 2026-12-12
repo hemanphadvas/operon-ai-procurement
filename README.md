@@ -18,13 +18,47 @@ Seed data: 15 suppliers (UK, US, Germany, France, Netherlands, China, Singapore,
 
 **Sealed bids.** A bid is stored with a random salt. The public fingerprint is `sha256` of the compact JSON array `["operon-bid-v1", contract_id, supplier_id, amount_in_cents, timeline, notes, salt]` (UTF-8). Until the request's `close_at`, no API response, buyer or supplier included, contains the amount, timeline, notes or salt. At close the server marks bids revealed and exposes them. The **Verify** button on the bids page recomputes every hash in the browser (WebCrypto) and compares it with the fingerprint published before close; `GET /api/contracts/{id}/verify-bids` does the same server-side. Bids after close are rejected (409). Requests close lazily on read and via a sweep (`OPERON_CLOSE_SWEEP_SECONDS`, default 30). The buyer also has a "Close now (demo)" button.
 
-Limit: the server stores the salt and amount until reveal, so whoever runs the database can read them. Sealing protects bidders from the buyer, other suppliers and the API, not from the operator.
+**Encrypted at rest.** Amount, timeline, notes and salt are stored only inside one AES-256-GCM blob (`enc`) per bid, bound to the bid by its AAD. The key comes from `OPERON_SEALED_KEY` (64 hex chars; generate with `python -c "import secrets;print(secrets.token_hex(32))"`) and is never stored in the database. Without a valid key the server refuses bids (503) instead of storing them in the clear. The database never holds a sealed amount in plaintext before reveal. Lose the key and unrevealed bids are unreadable; revealed amounts and salts are also in the public `reveal` chain event.
+
+Limit: the running server holds the key, so whoever controls the server process can still decrypt. Encryption protects against database dumps, backups and DB-only access, not against the operator of the app server. Sealing protects bidders from the buyer, other suppliers and the API, not from that operator.
+
+## Services
+
+A request with `type: "service"` uses `quantity_or_hours` as **hours**, matches only suppliers whose `offers.service_categories` fit (goods-only suppliers never match, whatever their location), then applies the same reach filter (radius with haversine, city, region, country, countries, global). Market ranges for services are per hour, so AI price suggestions multiply by hours. Emails and the invite page say "hours". Sealed bids, award, fee, invoice and the chain work the same as for goods. `python scripts/demo_e2e.py --path service` runs one end to end.
+
+## Approved outreach (emails)
+
+1. The buyer sees the **proposed provider list** (the matched suppliers, with masked contact address, opt-out status, already-contacted status). Reading it sends nothing.
+2. The buyer ticks providers and presses **Approve and send**. Only providers on the proposed list can be approved. Outreach is only possible while round 1 is open.
+3. At most **one email per provider per request** (a unique index claims the slot before sending, so retries and double clicks cannot send twice; a failed send is not retried automatically). Each email has an **opt-out link** (`List-Unsubscribe` header too). The page opens on GET without changing anything; the button POSTs. Opt-outs are per email address, global, and checked at send time. An opted-out address gets no further email and its old bid links stop working.
+4. Each email has a **one-time bid link** (`/invite/<token>`). No account needed. One link = one sealed bid, same fingerprint scheme. Only the SHA-256 of the token is stored (except when the email is shown on screen, where the buyer sees the same link the provider would).
+5. **Allowlist:** with `RESEND_API_KEY` set, mail goes only to addresses in `OPERON_EMAIL_ALLOWLIST` (comma separated). Anything else, or an empty list, is refused inside `mailer.py` and never reaches the provider. This applies to every email the app sends, including account notices (new-match emails are no longer sent automatically; matching is visible in the app and outreach needs approval).
+6. **No key set:** nothing is sent. Each email is shown on screen on the bids page (and stored for the buyer) so you can open the link yourself.
+7. Every approval, send, skip and opt-out is a chain event. The chain holds no address, name or token: only `provider_ref = sha256(contract:supplier)[:16]` and the first 16 hex chars of the token hash.
+
+Seed suppliers have no contact address. The demo reset (below) maps them onto your allowlisted inboxes so outreach can be tested without contacting anyone real. Several seed providers can share one inbox, and an opt-out applies to the address, so after testing opt-out use the reset to clear it.
+
+## Best-and-final round
+
+After the reveal the buyer may open **one** extra round (once, 30 seconds to 30 days). Only round-1 bidders can bid. Every round-1 bidder gets the same notice: the request spec, the new close time, the number of round-1 bidders and the lowest round-1 amount. The notice is built once, hashed, and `round_open` in the chain stores the notice and its hash. Bidders get an identical in-app message and, if they have an allowlisted address, an identical email (only the two personal links differ). Round-2 bids are sealed, encrypted and fingerprinted exactly like round 1. Round-1 results stay public while round 2 is sealed. The buyer may award any revealed bid, from either round. Close, reveal and award in round 2 are chain events with a `round` field.
+
+## Outside anchor
+
+When a round is revealed, the server emails the **chain head hash at that moment** (the reveal event's number and hash) to the buyer and to every real bidder. The buyer's email lists all fingerprints; each bidder's email carries only their own fingerprint receipt (fingerprints are public anyway). Keep these emails: if the chain later shows a different hash at that event number, the log was altered, including by the operator. Each anchor email is sent once per recipient and round (`anchor_email` chain events). Same allowlist and opt-out rules; with no email key the anchors are shown on screen. `POST /api/contracts/{id}/anchors/retry` retries failed ones. Simulated bidders get nothing.
+
+## Demo reset
+
+```bash
+cd backend && OPERON_DEMO_MODE=true python demo_reset.py --yes
+```
+
+Wipes requests, bids, matches, awards, chain, outreach, opt-outs, anchors, inbox, activity and usage rows, and every non-admin non-seed user. Re-seeds the 15 suppliers, maps their contacts onto `OPERON_EMAIL_ALLOWLIST`, and creates **two buyers** (the first two allowlist addresses, otherwise `demo.buyer1@example.com` and `demo.buyer2@example.com`; sign in with those emails). Keeps admins and Stripe webhook idempotency records. Does not touch Stripe: customers and invoices created earlier remain there. The admin dashboard has a **Reset demo** button doing the same. Both refuse unless `OPERON_DEMO_MODE=true`, the CLI also needs `--yes`, and the button needs an admin. Because demo login lets anyone pick the admin role, never set `OPERON_DEMO_MODE=true` on anything with real data.
 
 **AI firewall.** `backend/ai_firewall.py` builds prompts from whitelisted fields only. The buyer price suggestion gets the public request spec, a public market range and past awards on *other* requests. The supplier bid suggestion gets the public request spec, that supplier's own cost and margin, and the public range. Before every call a runtime guard checks the prompt against the buyer's target price, all sealed amounts, salts, fingerprints and notes, and refuses to call the model on a hit. `tests/test_sealed.py` captures the prompts and fails if any of those values appear. Market ranges are demo values in `backend/seed.py`, not real market data.
 
 **Award.** After reveal the buyer picks a winner and enters a PO number and tax ID (both required). This creates a contract record, notifies losing suppliers in their in-app inbox, and creates a Stripe invoice for the award fee: 1% of the awarded amount, capped at $500, net 30, PO number and tax ID as invoice custom fields. The invoice is finalized, not emailed. If Stripe fails the award still stands and the invoice can be retried (`POST /api/awards/{id}/invoice`). Awards to a "Simulated supplier" bid are allowed and labelled, so the demo can run end to end.
 
-**Audit log.** Every request event (request, bid, close, reveal, award) is appended to a per-request hash chain: each hash covers the previous hash. `/chain/{contract_id}` (no login) recomputes the whole chain and shows whether it is intact, plus the head hash. It also cross-checks bid fingerprints in the chain against the stored bids. Limit: this detects edits and deletions by anyone who does not rebuild the chain. The operator could recompute it, so copy the head hash somewhere you control to catch that. There is no external anchoring.
+**Audit log.** Every request event (request, outreach, bid, close, reveal, round_open, anchor email, award) is appended to a per-request hash chain: each hash covers the previous hash. `/chain/{contract_id}` (no login) recomputes the whole chain and shows whether it is intact, plus the head hash. It also cross-checks bid fingerprints in the chain against the stored bids. Limit: this detects edits and deletions by anyone who does not rebuild the chain. The operator could recompute it, so the outside-anchor emails (below) are your external copy of the head hash at each close. Without them there is no external anchoring.
 
 **Trust card.** Only checks that really ran are shown, with run time: inside reach, offers the category, bid matches fingerprint (after reveal), chain intact. Awards recorded on Operon is a count, not a badge. Licences, insurance, sanctions screening, company registration and similar are listed as "unverified". Ratings are self-declared or demo values and labelled so.
 
@@ -42,7 +76,7 @@ Set the env vars above plus `COOKIE_SECURE=true` behind HTTPS, and build the fro
 
 ## Demo script (about 5 minutes)
 
-Scripted version: `python scripts/demo_e2e.py http://localhost:8001` (checks each step and exits non-zero on failure).
+Scripted version: `python scripts/demo_e2e.py http://localhost:8001 [--path goods|service|both]` (checks each step and exits non-zero on failure). The server needs `OPERON_SEALED_KEY`; for the outreach step run the reset first with `OPERON_EMAIL_ALLOWLIST` set.
 
 1. Sign in as a supplier ("Demo Steel", offers Steel & Metals, Sheffield 53.38 / -1.47, unit cost 60, margin 15). Open a second browser profile and do the same as a second supplier.
 2. Sign in as a buyer. Create a request: goods, Steel & Metals, 500 units, target price 40000, Manchester, radius 200 km, close in 1 hour. Open it: the matched suppliers appear.
@@ -50,6 +84,8 @@ Scripted version: `python scripts/demo_e2e.py http://localhost:8001` (checks eac
 4. As the buyer press **Simulated supplier** once, then **Close now and reveal (demo)**. Amounts appear. Press **Verify**: every row says "hash matches". A bid submitted now is rejected.
 5. Pick a winner, enter a PO number and tax ID, press **Award**. The contract record shows the fee (1%, cap $500, net 30) and the Stripe invoice id (needs a Stripe test key, otherwise "not created" with a retry button). The losing supplier's inbox shows the notice.
 6. Open "the tamper-evident event log": chain intact, events request, bid, close, reveal, award.
+7. Service variant: post a service request (Logistics & Freight, 120 hours, radius 300 km). Only service providers in reach match. In "Proposed providers to contact" tick providers and press Approve and send (shown on screen without an email key). Open an emailed bid link in a private window and bid without an account. Close, then **Open round 2**, bid again as the round-1 bidders, close, verify, award.
+8. Reset between runs: `OPERON_DEMO_MODE=true python demo_reset.py --yes`, or the admin "Reset demo" button.
 
 ## Setup
 
@@ -66,7 +102,7 @@ uvicorn server:app --port 8001 --reload
 cd frontend && yarn install && yarn start   # http://localhost:3000
 ```
 
-Environment variables (all in `backend/.env`, none are committed; `OPERON_CLOSE_SWEEP_SECONDS` and `APP_VERSION` optional): `MONGO_URL`, `DB_NAME`, `ANTHROPIC_API_KEY`, `STRIPE_SECRET_KEY` (must be `sk_test_...`, live keys are refused), `STRIPE_WEBHOOK_SECRET`, `FRONTEND_URL`, optional `RESEND_API_KEY`.
+Environment variables (all in `backend/.env`, none are committed; `OPERON_CLOSE_SWEEP_SECONDS` and `APP_VERSION` optional): `MONGO_URL`, `DB_NAME`, `ANTHROPIC_API_KEY`, `STRIPE_SECRET_KEY` (must be `sk_test_...`, live keys are refused), `STRIPE_WEBHOOK_SECRET`, `FRONTEND_URL`, `OPERON_SEALED_KEY` (required for bids), optional `RESEND_API_KEY` + `SENDER_EMAIL` + `OPERON_EMAIL_ALLOWLIST`, `BACKEND_PUBLIC_URL` (base of opt-out links, default `http://localhost:8001`), `OPERON_DEMO_MODE`.
 
 ### Sign-in
 
@@ -138,7 +174,11 @@ During the event (this change): removal of Emergent (auth, LLM library, tracking
 
 ## Known gaps
 
-- Sealed bids and the event chain are not protected from the server operator (see above). Operon holds salts and can rebuild the chain.
+- Sealed bids and the event chain are not protected from the server operator (see above). The app server holds the encryption key and can rebuild the chain; only the anchor emails you kept would show that.
+- Email has been tested against a fake Resend client, never against real Resend. DKIM/SPF, bounces and delivery are untested. `onboarding@resend.dev` can only deliver to the Resend account owner.
+- Public invite and opt-out endpoints have no rate limiting or CAPTCHA.
+- A bidder who is only reachable by the link has no account: they see their revealed bid by reopening the link.
+- Demo login still lets anyone claim the admin role.
 - Award invoice, credit notes, meters, credit grants and the live webhook have only been checked against stripe-mock request shapes, not real Stripe.
 - Market ranges are made-up demo values.
 - The frontend was compiled but not driven in a browser in this environment.

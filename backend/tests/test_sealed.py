@@ -167,7 +167,11 @@ def test_tampered_bid_fails_verification(client, server_mod):
     real_bid(client, server_mod, cid)
     as_buyer(client)
     client.post(f"/api/contracts/{cid}/close")
-    run(server_mod.db.bids.update_one({"contract_id": cid}, {"$set": {"amount_cents": 1}}))
+    from server import sealed as sl
+    b = run(server_mod.db.bids.find_one({"contract_id": cid}, {"_id": 0}))
+    o = sl.open_doc(b)       # an operator with the key rewrites the amount inside the encrypted blob
+    blob = sl.encrypt_fields(cid, b["bid_id"], b["supplier_id"], 1, o["timeline"], o["notes"], o["salt"])
+    run(server_mod.db.bids.update_one({"bid_id": b["bid_id"]}, {"$set": {"enc": blob}}))
     v = client.get(f"/api/contracts/{cid}/verify-bids").json()
     assert v["all_match"] is False
     assert client.get(f"/api/public/requests/{cid}/chain").json()["intact"] is False
@@ -182,7 +186,7 @@ def test_deadline_closes_lazily_on_read_and_close_is_idempotent(client, server_m
     client.post(f"/api/contracts/{cid}/close")
     client.post(f"/api/contracts/{cid}/close")
     types = [e["type"] for e in client.get(f"/api/public/requests/{cid}/chain").json()["events"]]
-    assert types == ["request", "bid", "close", "reveal"]
+    assert types == ["request", "bid", "close", "reveal", "anchor_email", "anchor_email"]
 
 
 # ------------------------------------------------------------------ chain
@@ -194,8 +198,8 @@ def test_chain_records_every_event_and_is_intact(client, server_mod):
     bid_id = client.get(f"/api/bids?contract_id={cid}").json()[0]["bid_id"]
     client.post(f"/api/contracts/{cid}/award", json={"bid_id": bid_id, "po_number": "PO-1", "tax_id": "GB123"})
     ch = client.get(f"/api/public/requests/{cid}/chain").json()
-    assert [e["type"] for e in ch["events"]] == ["request", "bid", "close", "reveal", "award"]
-    assert ch["intact"] is True and ch["length"] == 5 and ch["head"] == ch["events"][-1]["hash"]
+    assert [e["type"] for e in ch["events"]] == ["request", "bid", "close", "reveal", "anchor_email", "anchor_email", "award"]
+    assert ch["intact"] is True and ch["length"] == 7 and ch["head"] == ch["events"][-1]["hash"]
     assert ch["events"][0]["prev_hash"] == "0" * 64
     blob = json.dumps(ch["events"])
     assert "123456" not in blob and "PO-1" not in blob and "GB123" not in blob      # no private data in the public chain
@@ -256,7 +260,7 @@ def test_buyer_ai_prompt_never_contains_budget_or_sealed_bids(client, server_mod
     sid, _ = real_bid(client, server_mod, cid)
     as_buyer(client)
     client.post(f"/api/simulate/bid/{cid}?vendor_index=0")
-    bids = run(server_mod.db.bids.find({"contract_id": cid}, {"_id": 0}).to_list(10))
+    bids = [server_mod.sealed.open_doc(b) for b in run(server_mod.db.bids.find({"contract_id": cid}, {"_id": 0}).to_list(10))]
     r = client.get(f"/api/ai/buyer-price-suggestion/{cid}")
     assert r.status_code == 200 and r.json()["ai_text"] == "stub advice" and r.json()["ai_withheld_by_firewall"] is False
     assert captured, "no prompt was captured, test would be vacuous"
@@ -278,7 +282,7 @@ def test_supplier_ai_prompt_never_contains_budget_or_any_sealed_bid(client, serv
         "country": "United Kingdom", "capacity": 1000, "latitude": 53.38, "longitude": -1.47,
         "unit_cost": 70.0, "margin_pct": 15.0})
     assert r.status_code == 200
-    bids = run(server_mod.db.bids.find({"contract_id": cid}, {"_id": 0}).to_list(10))
+    bids = [server_mod.sealed.open_doc(b) for b in run(server_mod.db.bids.find({"contract_id": cid}, {"_id": 0}).to_list(10))]
     r = client.get(f"/api/ai/supplier-bid-suggestion/{cid}")
     assert r.status_code == 200, r.text
     assert r.json()["suggestion_total_usd"] == round(70.0 * 500 * 1.15, 2) and r.json()["ai_text"] == "stub advice"
