@@ -32,7 +32,7 @@ A request with `type: "service"` uses `quantity_or_hours` as **hours**, matches 
 2. The buyer ticks providers and presses **Approve and send**. Only providers on the proposed list can be approved. Outreach is only possible while round 1 is open.
 3. At most **one email per provider per request** (a unique index claims the slot before sending, so retries and double clicks cannot send twice; a failed send is not retried automatically). Each email has an **opt-out link** (`List-Unsubscribe` header too). The page opens on GET without changing anything; the button POSTs. Opt-outs are per email address, global, and checked at send time. An opted-out address gets no further email and its old bid links stop working.
 4. Each email has a **one-time bid link** (`/invite/<token>`). No account needed. One link = one sealed bid, same fingerprint scheme. Only the SHA-256 of the token is stored (except when the email is shown on screen, where the buyer sees the same link the provider would).
-5. **Allowlist:** with `RESEND_API_KEY` set, mail goes only to addresses in `OPERON_EMAIL_ALLOWLIST` (comma separated). Anything else, or an empty list, is refused inside `mailer.py` and never reaches the provider. This applies to every email the app sends, including account notices (new-match emails are no longer sent automatically; matching is visible in the app and outreach needs approval).
+5. **Allowlist:** `OPERON_EMAIL_ALLOWLIST` (comma separated) is enforced only when it is set: then mail goes only to those addresses and anything else is refused with `blocked_not_allowlisted`. Empty or unset means no restriction.
 6. **No key set:** nothing is sent. Each email is shown on screen on the bids page (and stored for the buyer) so you can open the link yourself.
 7. Every approval, send, skip and opt-out is a chain event. The chain holds no address, name or token: only `provider_ref = sha256(contract:supplier)[:16]` and the first 16 hex chars of the token hash.
 
@@ -81,7 +81,7 @@ Scripted version: `python scripts/demo_e2e.py http://localhost:8001 [--path good
 1. Sign in as a supplier ("Demo Steel", offers Steel & Metals, Sheffield 53.38 / -1.47, unit cost 60, margin 15). Open a second browser profile and do the same as a second supplier.
 2. Sign in as a buyer. Create a request: goods, Steel & Metals, 500 units, target price 40000, Manchester, radius 200 km, close in 1 hour. Open it: the matched suppliers appear.
 3. Back as each supplier, bid (try "AI bid suggestion" first). The bid shows only a fingerprint. As the buyer, confirm the bids page shows fingerprints, no amounts.
-4. As the buyer press **Simulated supplier** once, then **Close now and reveal (demo)**. Amounts appear. Press **Verify**: every row says "hash matches". A bid submitted now is rejected.
+4. As an admin press **Simulated supplier** once, then **Close now and reveal (demo)**. Amounts appear. Press **Verify**: every row says "hash matches". A bid submitted now is rejected.
 5. Pick a winner, enter a PO number and tax ID, press **Award**. The contract record shows the fee (1%, cap $500, net 30) and the Stripe invoice id (needs a Stripe test key, otherwise "not created" with a retry button). The losing supplier's inbox shows the notice.
 6. Open "the tamper-evident event log": chain intact, events request, bid, close, reveal, award.
 7. Service variant: post a service request (Logistics & Freight, 120 hours, radius 300 km). Only service providers in reach match. In "Proposed providers to contact" tick providers and press Approve and send (shown on screen without an email key). Open an emailed bid link in a private window and bid without an account. Close, then **Open round 2**, bid again as the round-1 bidders, close, verify, award.
@@ -128,7 +128,7 @@ Then sign in as a buyer, click "Subscribe", pay with card `4242 4242 4242 4242` 
 
 - `POST /api/billing/checkout`: Checkout Session in subscription mode with the three line items.
 - `POST /api/billing/webhook`: verifies the signature on the raw body and skips event IDs already stored in `stripe_events`. On `checkout.session.completed` it marks the buyer active and creates a Stripe **credit grant** of 300 credits that applies only to the two metered prices. If the grant call fails the webhook returns 500 so Stripe retries (the grant uses an idempotency key, so a retry cannot double-grant).
-- **Credits are money in Stripe.** 1 credit = `OPERON_CREDIT_VALUE_CENTS` cents, default 100 ($1), so 300 credits = $300 against usage. This is an assumption; it changed from the first version of this README (1 cent), because $3 would not cover a single month of usage at the prices above.
+- **Credits are money in Stripe.** 1 credit = `OPERON_CREDIT_VALUE_CENTS` cents, default 20 ($0.20), so 300 credits = $60 against usage. This is an assumption (it was $1, then $0.20 by decision). Credit-note and grant amounts are integer cents; the credit note for the SLA is `OPERON_REQUEST_PRICE_CENTS` = 200 = $2.00 (tested).
 - **The credits shown on the dashboard come from Stripe** (credit balance summary scoped to the two prices), read live on every dashboard load. There is no local counter. If Stripe cannot be reached the dashboard says so instead of showing a number. The `credit_ledger` collection is an audit log only. The earlier customer-balance fallback was removed because it would not show up in the credit balance.
 
 ### Metering
@@ -149,7 +149,7 @@ If a request has fewer than 3 valid quotes 7 days after it was posted, one Strip
 
 ### Simulation
 
-Bids are never created automatically. The "Simulated supplier" button on the bids page makes the next matched supplier submit a bid flagged `simulated: true`, shown as such in the UI.
+Bids are never created automatically. The admin-only "Simulated supplier" button on the bids page makes the next matched supplier submit a bid flagged `simulated: true`, shown as such in the UI.
 
 ### Tests
 
@@ -190,7 +190,20 @@ Sign in as a buyer, press Subscribe, pay with 4242 4242 4242 4242, then check in
 
 Start command (`Procfile`): `cd backend && uvicorn server:app --host 0.0.0.0 --port ${PORT:-8001}`. One process: background sweeps (close, SLA) run inside it and are idempotent. Health: `GET /api/health` returns 200, or 503 if Mongo is unreachable.
 
-Environment variables the host needs: `MONGO_URL`, `DB_NAME`, `OPERON_SEALED_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `FRONTEND_URL`, `CORS_ORIGINS`, `BACKEND_PUBLIC_URL`, `COOKIE_SECURE` (set `true` on HTTPS), `RESEND_API_KEY`, `SENDER_EMAIL`, `OPERON_EMAIL_ALLOWLIST`, `ANTHROPIC_API_KEY`. Optional: `ANTHROPIC_MODEL`, `OPERON_REQUEST_PRICE_CENTS`, `OPERON_QUOTE_PRICE_CENTS`, `OPERON_CREDIT_VALUE_CENTS`, `OPERON_CLOSE_SWEEP_SECONDS`, `OPERON_SLA_SWEEP_SECONDS`, `APP_VERSION`, `OPERON_DEMO_MODE` (leave unset in production). Frontend build-time: `REACT_APP_BACKEND_URL`. Register the Stripe webhook endpoint at `<backend>/api/billing/webhook` for `checkout.session.completed`, `customer.subscription.updated` and `customer.subscription.deleted`.
+Environment variables the host needs: `MONGO_URL`, `DB_NAME`, `OPERON_SEALED_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `FRONTEND_URL`, `CORS_ORIGINS`, `BACKEND_PUBLIC_URL`, `COOKIE_SECURE` (set `true` on HTTPS), `RESEND_API_KEY`, `SENDER_EMAIL`, `OPERON_EMAIL_ALLOWLIST`, `ANTHROPIC_API_KEY`. Also: `OPERON_ENV`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`. Optional: `ANTHROPIC_MODEL`, `OPERON_REQUEST_PRICE_CENTS`, `OPERON_QUOTE_PRICE_CENTS`, `OPERON_CREDIT_VALUE_CENTS`, `OPERON_CLOSE_SWEEP_SECONDS`, `OPERON_SLA_SWEEP_SECONDS`, `APP_VERSION`, `OPERON_DEMO_MODE` (leave unset in production). Frontend build-time: `REACT_APP_BACKEND_URL`. Register the Stripe webhook endpoint at `<backend>/api/billing/webhook` for `checkout.session.completed`, `customer.subscription.updated` and `customer.subscription.deleted`.
+
+## Production mode, AI providers, email (Block H)
+
+- **Production mode:** `OPERON_ENV=production`. No suppliers are seeded and leftover seed rows are never matched, so real suppliers must register themselves. No invented market ranges exist; the buyer price suggestion uses the request text and past **real** awards (simulated-supplier awards are excluded) and is labelled "AI estimate, not market data". Outside production the labelled "Sample data" ranges and seed suppliers still exist for demos.
+- **"Simulated supplier"** is admin-only (API and button), in every mode.
+- **AI:** `GEMINI_API_KEY` + `GEMINI_MODEL` (default `gemini-2.5-flash`) are used when set, else `ANTHROPIC_API_KEY`. Every prompt passes the AI firewall first (target price, sealed bids, salts and fingerprints are checked against the final text); a blocked prompt is never sent. No key, or a failed call, gives a rule-based estimate labelled "Rule-based estimate, not market data".
+- **Email:** Gmail/SMTP via `SMTP_HOST`, `SMTP_PORT` (587 STARTTLS or 465 SSL), `SMTP_USER`, `SMTP_PASSWORD` (a Google app password), `SENDER_EMAIL`; else Resend; else shown on screen. Buyer approval, one email per vendor per request, **at most 5 vendors per request**, an opt-out link plus `List-Unsubscribe`, a sender-identification footer ("Sent by Operon ... on behalf of the buyer") and chain logging all stay. The buyer can **Copy invite link** for each approved vendor (the token is stored encrypted with `OPERON_SEALED_KEY`, never in clear).
+- **Docker (backend only):** `docker build -t operon-backend backend`, then `docker run -p 8001:8001 --env-file backend/.env operon-backend`. It runs uvicorn as a non-root user on `$PORT` (default 8001) and has a `HEALTHCHECK` on `/api/health`.
+
+## Stripe behaviour you will see
+
+- **Credit notes apply to the subscription (plan) invoice.** A usage invoice that credits already covered in full has a creditable amount of $0, and Stripe rejects any credit note on it (checked live), so the $2 SLA credit goes onto the $99 plan invoice and shows up as a customer balance.
+- **Usage appears within about a minute.** Meter events are aggregated asynchronously; after posting a request or a quote the invoice preview can show 0 for up to about a minute (observed: about 40 seconds).
 
 ## Built before the event vs during
 

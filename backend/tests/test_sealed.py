@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import stripe
 
-from conftest import login, run
+from conftest import login, run, simulate
 from test_api import req_body
 from test_metering import supplier_matched_to
 
@@ -66,7 +66,7 @@ def test_bid_response_has_fingerprint_and_no_contents(client, server_mod):
 def test_amounts_never_appear_in_any_response_before_close(client, server_mod):
     cid = make_request(client)
     as_buyer(client)
-    client.post(f"/api/simulate/bid/{cid}?vendor_index=0")
+    simulate(client, cid)
     sim_amount = round(TARGET * 0.9, 2)
     sid, _ = real_bid(client, server_mod, cid)
     secrets = ["98765", "111111", "123456", NOTE]
@@ -142,7 +142,7 @@ def test_reveal_at_close_publishes_amounts_and_hashes_verify(client, server_mod)
     cid = make_request(client)
     real_bid(client, server_mod, cid)
     as_buyer(client)
-    client.post(f"/api/simulate/bid/{cid}?vendor_index=0")
+    simulate(client, cid)
     pre = {b["bid_id"]: b["fingerprint"] for b in client.get(f"/api/bids?contract_id={cid}").json()}
     assert len(pre) == 2
     client.post(f"/api/contracts/{cid}/close")
@@ -243,8 +243,8 @@ def captured(monkeypatch, server_mod):
     seen = []
     async def fake_llm(system, prompt, max_tokens=300):
         seen.append((system, prompt))
-        return "stub advice"
-    monkeypatch.setattr(server_mod, "llm_text", fake_llm)
+        return "stub advice", "gemini"
+    monkeypatch.setattr(server_mod, "llm_complete", fake_llm)
     return seen
 
 
@@ -257,7 +257,7 @@ def test_buyer_ai_prompt_never_contains_budget_or_sealed_bids(client, server_mod
     cid = make_request(client)
     sid, _ = real_bid(client, server_mod, cid)
     as_buyer(client)
-    client.post(f"/api/simulate/bid/{cid}?vendor_index=0")
+    simulate(client, cid)
     bids = [server_mod.sealed.open_doc(b) for b in run(server_mod.db.bids.find({"contract_id": cid}, {"_id": 0}).to_list(10))]
     r = client.get(f"/api/ai/buyer-price-suggestion/{cid}")
     assert r.status_code == 200 and r.json()["ai_text"] == "stub advice" and r.json()["ai_withheld_by_firewall"] is False
@@ -273,7 +273,7 @@ def test_buyer_ai_prompt_never_contains_budget_or_sealed_bids(client, server_mod
 def test_supplier_ai_prompt_never_contains_budget_or_any_sealed_bid(client, server_mod, captured):
     cid = make_request(client)
     as_buyer(client)
-    client.post(f"/api/simulate/bid/{cid}?vendor_index=0")
+    simulate(client, cid)
     sid, _ = real_bid(client, server_mod, cid)                  # supplier session now
     r = client.post("/api/suppliers/profile", json={
         "offers": {"goods_categories": ["Steel & Metals"], "service_categories": []}, "city": "Sheffield",
@@ -319,7 +319,7 @@ def test_buyer_suggestion_uses_past_awards_of_other_requests_only(client, server
             "quantity_or_hours": 500, "amount_cents": total * 100, "created_at": datetime.now(timezone.utc).isoformat()}))
     cid = make_request(client)
     s = client.get(f"/api/ai/buyer-price-suggestion/{cid}").json()
-    assert s["past_awards_used"] == 3 and s["suggestion"]["basis"] == "median of past awards"
+    assert s["past_awards_used"] == 3 and s["suggestion"]["basis"].startswith("median of 3 past real award")
     assert s["suggestion"]["total_usd"] == 50000.0
     assert client.get(f"/api/ai/buyer-price-suggestion/{cid}").status_code == 200
     client.cookies.clear()
@@ -431,7 +431,7 @@ def test_award_without_stripe_configured_is_recorded_not_invoiced(client, server
 def test_trust_card_shows_only_checks_that_ran(client, server_mod):
     cid = make_request(client)
     as_buyer(client)
-    client.post(f"/api/simulate/bid/{cid}?vendor_index=0")
+    simulate(client, cid)
     sid = client.get(f"/api/matches?contract_id={cid}").json()[0]["supplier_id"]
     card = client.get(f"/api/suppliers/{sid}/trust-card?contract_id={cid}").json()
     by = {c["check"]: c for c in card["checks"]}

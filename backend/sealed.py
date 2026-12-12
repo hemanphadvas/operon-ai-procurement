@@ -97,6 +97,16 @@ def open_doc(b: dict) -> dict:
     return {**b, **json.loads(plain.decode("utf-8"))}
 
 
+def seal_text(aad: str, text: str) -> str:
+    nonce = os.urandom(12)
+    return "t1." + base64.urlsafe_b64encode(nonce + AESGCM(_key()).encrypt(nonce, text.encode(), aad.encode())).decode("ascii")
+
+
+def open_text(aad: str, blob: str) -> str:
+    raw = base64.urlsafe_b64decode(blob.split(".", 1)[1])
+    return AESGCM(_key()).decrypt(raw[:12], raw[12:], aad.encode()).decode()
+
+
 def open_if_revealed(b: dict) -> dict:
     """What normal code paths read: sealed fields exist on the object only once the bid is revealed."""
     return open_doc(b) if b.get("revealed") else b

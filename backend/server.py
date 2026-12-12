@@ -42,6 +42,8 @@ RESEND_API_KEY = os.environ.get('RESEND_API_KEY')
 SENDER_EMAIL = os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev')
 FRONTEND_URL = os.environ.get('FRONTEND_URL', 'http://localhost:3000')
 DEMO_MODE = os.environ.get('OPERON_DEMO_MODE', 'false').lower() == 'true'
+# Production: no seed suppliers, no invented market ranges, simulation is admin-only and unmatched seed rows are ignored.
+PRODUCTION = os.environ.get('OPERON_ENV', '').lower() == 'production'
 COOKIE_SECURE = os.environ.get('COOKIE_SECURE', 'false').lower() == 'true'
 resend.api_key = RESEND_API_KEY
 billing.configure()
@@ -49,20 +51,56 @@ billing.configure()
 logger = logging.getLogger(__name__)
 
 
+def ai_provider() -> Optional[str]:
+    if (os.environ.get("GEMINI_API_KEY") or "").strip():
+        return "gemini"
+    return "claude" if (os.environ.get("ANTHROPIC_API_KEY") or ANTHROPIC_API_KEY or "").strip() else None
+
+
+def _gemini_call(system: str, prompt: str, max_tokens: int) -> Optional[str]:
+    import requests
+    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
+    r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                      headers={"x-goog-api-key": os.environ["GEMINI_API_KEY"].strip(), "Content-Type": "application/json"},
+                      json={"systemInstruction": {"parts": [{"text": system}]},
+                            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                            "generationConfig": {"maxOutputTokens": max_tokens}}, timeout=45)
+    r.raise_for_status()
+    parts = (((r.json().get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+    return "".join(p.get("text", "") for p in parts).strip() or None
+
+
+async def llm_complete(system: str, prompt: str, max_tokens: int = 300) -> tuple:
+    """(text, source). source is "gemini", "claude" or None (no key, or the call failed: callers fall back to rules).
+    Callers must pass prompts through the AI firewall first; nothing here inspects them."""
+    prov = ai_provider()
+    if prov == "gemini":
+        try:
+            text = await asyncio.to_thread(_gemini_call, system, prompt, max_tokens)
+            return (text, "gemini") if text else (None, None)
+        except Exception as e:
+            logger.error(f"Gemini call failed: {type(e).__name__}")
+            return None, None
+    if prov == "claude":
+        try:
+            ai = AsyncAnthropic(api_key=os.environ.get("ANTHROPIC_API_KEY") or ANTHROPIC_API_KEY)
+            msg = await ai.messages.create(
+                model=os.environ.get("ANTHROPIC_MODEL", ANTHROPIC_MODEL), max_tokens=max_tokens, system=system,
+                messages=[{"role": "user", "content": prompt}])
+            text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text").strip()
+            return (text, "claude") if text else (None, None)
+        except Exception as e:
+            logger.error(f"Claude call failed: {e}")
+    return None, None
+
+
 async def llm_text(system: str, prompt: str, max_tokens: int = 300) -> Optional[str]:
-    """One Claude call via the official SDK. Returns None when no key or on failure."""
-    if not ANTHROPIC_API_KEY:
-        return None
-    try:
-        ai = AsyncAnthropic(api_key=ANTHROPIC_API_KEY)
-        msg = await ai.messages.create(
-            model=ANTHROPIC_MODEL, max_tokens=max_tokens, system=system,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        return "".join(b.text for b in msg.content if getattr(b, "type", "") == "text").strip() or None
-    except Exception as e:
-        logger.error(f"Claude call failed: {e}")
-        return None
+    return (await llm_complete(system, prompt, max_tokens))[0]
+
+
+def public_range(category, rtype):
+    """Invented demo ranges exist only outside production."""
+    return None if PRODUCTION else market_range(category, rtype)
 
 
 # ---------------------------------------------------------------- models
@@ -411,7 +449,7 @@ async def run_matching(contract_id: str) -> List[dict]:
     contract = await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
     if not contract:
         return []
-    suppliers = await db.supplier_profiles.find({}, {"_id": 0}).to_list(5000)
+    suppliers = await db.supplier_profiles.find({"seeded": {"$ne": True}} if PRODUCTION else {}, {"_id": 0}).to_list(5000)
     results = match_suppliers(contract, suppliers)[:10]
     created = []
     for r in results:
@@ -736,7 +774,7 @@ async def get_bid_recommendations(contract_id: str, user: User = Depends(current
         f"Request: {contract['product']} ({contract['type']}), timeline {contract['timeline']}.\n\n"
         f"Revealed bids:\n{bid_summary}\n\nGive a 2-3 sentence recommendation.")
     return {"sealed": False, "recommendations": scored,
-            "analysis": analysis or "AI analysis unavailable (no ANTHROPIC_API_KEY or call failed). Ranking is rule-based.",
+            "analysis": analysis or "AI analysis unavailable (no GEMINI_API_KEY or ANTHROPIC_API_KEY, or the call failed). Ranking is rule-based.",
             "best_match": scored[0]}
 
 
@@ -839,9 +877,9 @@ async def update_theme_preferences(update: ThemeUpdate, user: User = Depends(cur
 async def simulate_bid_submission(contract_id: str, vendor_index: int = 0, user: User = Depends(current_user)):
     """'Simulated supplier' button: a matched supplier submits a SEALED bid, flagged simulated=True.
     Same hashing and chain path as a real bid; never metered, never a valid quote."""
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Simulated suppliers are admin-only")
     contract = await _get_owned_contract(contract_id, user)
-    if contract["buyer_id"] != user.user_id:
-        raise HTTPException(status_code=403, detail="Only the buyer can simulate suppliers")
     if sealed.is_closed(contract):
         raise HTTPException(status_code=409, detail="Bidding is closed for this request")
     matches = await db.matches.find({"contract_id": contract_id}, {"_id": 0}).sort("score", -1).to_list(50)
@@ -1148,8 +1186,9 @@ async def _firewalled_ai(contract: dict, system: str, prompt: str) -> dict:
         ai_firewall.assert_clean([system, prompt], ai_firewall.forbidden_values(contract, bids))
     except (ai_firewall.FirewallViolation, sealed.SealedKeyMissing) as e:
         logger.error(f"AI firewall blocked a prompt: {e}")
-        return {"ai_text": None, "ai_withheld_by_firewall": True}
-    return {"ai_text": await llm_text(system, prompt), "ai_withheld_by_firewall": False}
+        return {"ai_text": None, "ai_source": None, "ai_withheld_by_firewall": True}
+    text, source = await llm_complete(system, prompt)
+    return {"ai_text": text, "ai_source": source, "ai_withheld_by_firewall": False}
 
 
 @api_router.get("/ai/buyer-price-suggestion/{contract_id}")
@@ -1160,9 +1199,9 @@ async def buyer_price_suggestion(contract_id: str, user: User = Depends(current_
     if contract["buyer_id"] != user.user_id:
         raise HTTPException(status_code=403, detail="Only the buyer can use this")
     req = ai_firewall.public_request(contract)
-    market = market_range(contract.get("category"), contract["type"])
+    market = public_range(contract.get("category"), contract["type"])
     awards = []
-    q = {"type": contract["type"], "contract_id": {"$ne": contract_id}}
+    q = {"type": contract["type"], "contract_id": {"$ne": contract_id}, "simulated_supplier": {"$ne": True}}
     if contract.get("category"):
         q["category"] = contract["category"]
     for a in await db.awards.find(q, {"_id": 0}).sort("created_at", -1).to_list(20):
@@ -1170,20 +1209,34 @@ async def buyer_price_suggestion(contract_id: str, user: User = Depends(current_
                        "unit_usd": round(a["amount_cents"] / 100 / a["quantity_or_hours"], 4)})
     qty = contract["quantity_or_hours"]
     suggestion = None
-    if len(awards) >= 3:
+    if awards:
         units = sorted(a["unit_usd"] for a in awards)
-        suggestion = {"basis": "median of past awards", "unit_usd": units[len(units) // 2]}
+        suggestion = {"basis": f"median of {len(awards)} past real award(s) on this platform", "unit_usd": units[len(units) // 2]}
     elif market:
-        suggestion = {"basis": "midpoint of public market range", "unit_usd": round((market["low"] + market["high"]) / 2, 4)}
+        suggestion = {"basis": "midpoint of the sample demo range (Sample data)", "unit_usd": round((market["low"] + market["high"]) / 2, 4)}
     if suggestion:
         suggestion["total_usd"] = round(suggestion["unit_usd"] * qty, 2)
     if market:
         market = {**market, "total_low_usd": round(market["low"] * qty, 2), "total_high_usd": round(market["high"] * qty, 2)}
     system, prompt = ai_firewall.buyer_price_prompt(req, market or {}, awards)
     ai = await _firewalled_ai(contract, system, prompt)
+    ai = _label_ai(ai, rule_text=(
+        f"Rule-based estimate: about {suggestion['total_usd']:,.2f} USD, from the {suggestion['basis']}."
+        if suggestion else "No real past awards yet and no AI key is configured, so there is no estimate."))
     return {"suggestion": suggestion, "market": market, "past_awards_used": len(awards),
             "inputs_used": {"request": req, "market": market, "past_awards": awards}, **ai,
             "note": "Does not use your target price or any bid."}
+
+
+def _label_ai(ai: dict, rule_text: str) -> dict:
+    """Always say what produced the text. AI output is an estimate from the request text and past awards, not market data."""
+    if ai.get("ai_text"):
+        ai["label"] = "AI estimate, not market data"
+    elif ai.get("ai_withheld_by_firewall"):
+        ai["label"] = "Withheld by the AI firewall"
+    else:
+        ai["ai_text"], ai["ai_source"], ai["label"] = rule_text, "rule_based", "Rule-based estimate, not market data"
+    return ai
 
 
 @api_router.get("/ai/supplier-bid-suggestion/{contract_id}")
@@ -1198,7 +1251,7 @@ async def supplier_bid_suggestion(contract_id: str, user: User = Depends(current
         raise HTTPException(status_code=404, detail="Create a supplier profile first")
     req = ai_firewall.public_request(contract)
     costs = prof.get("costs") or {}
-    rng = market_range(contract.get("category"), contract["type"])
+    rng = public_range(contract.get("category"), contract["type"])
     qty = contract["quantity_or_hours"]
     computed = {}
     if costs.get("unit_cost") is not None:
@@ -1211,7 +1264,9 @@ async def supplier_bid_suggestion(contract_id: str, user: User = Depends(current
     if rng:
         rng = {**rng, "total_low_usd": round(rng["low"] * qty, 2), "total_high_usd": round(rng["high"] * qty, 2)}
     system, prompt = ai_firewall.supplier_bid_prompt(req, costs, rng or {}, computed)
-    ai = await _firewalled_ai(contract, system, prompt)
+    ai = _label_ai(await _firewalled_ai(contract, system, prompt), rule_text=(
+        f"Rule-based estimate: your cost plus margin comes to {computed['cost_plus_total_usd']:,.2f} USD."
+        if computed.get("cost_plus_total_usd") else "Set your unit cost and margin in your profile to get an estimate."))
     return {"suggestion_total_usd": computed.get("cost_plus_total_usd"), "computed": computed, "public_range": rng,
             "inputs_used": {"request": req, "own_costs": costs, "public_range": rng}, **ai,
             "note": ("Set your unit cost and margin in your profile to get a cost-plus figure." if not computed
@@ -1344,9 +1399,10 @@ async def outreach_proposal(contract_id: str, user: User = Depends(current_user)
                      "selectable": bool(email) and not opted and not sent})
     approval = await db.outreach_approvals.find({"contract_id": contract_id}, {"_id": 0}).to_list(50)
     return {"contract_id": contract_id, "providers": rows, "approvals": approval,
-            "mode": "email" if mailer.api_key() else "shown_on_screen",
+            "mode": mailer.mode(), "max_per_request": outreach.MAX_INVITES_PER_REQUEST,
             "allowlist_size": len(mailer.allowlist()),
-            "note": "Nothing is sent until you approve. Emails go only to OPERON_EMAIL_ALLOWLIST addresses; without an email key they are shown on screen."}
+            "note": (f"Nothing is sent until you approve. At most {outreach.MAX_INVITES_PER_REQUEST} providers per request, one email each. "
+                     "If OPERON_EMAIL_ALLOWLIST is set, only those addresses receive email; without an SMTP or Resend config emails are shown on screen.")}
 
 
 @api_router.post("/contracts/{contract_id}/outreach/approve")
@@ -1359,6 +1415,12 @@ async def outreach_approve(contract_id: str, body: OutreachApprove, user: User =
     unknown = [i for i in ids if i not in matched]
     if unknown:
         raise HTTPException(status_code=422, detail="Only providers on the proposed list can be approved")
+    already = await db.outreach.count_documents({"contract_id": contract_id, "kind": "invite",
+                                                  "status": {"$in": ["sending", "sent", "shown_on_screen", "failed"]}})
+    fresh = [i for i in ids if not await db.outreach.find_one({"contract_id": contract_id, "supplier_id": i, "kind": "invite"})]
+    if already + len(fresh) > outreach.MAX_INVITES_PER_REQUEST:
+        raise HTTPException(status_code=422, detail=f"At most {outreach.MAX_INVITES_PER_REQUEST} providers can be contacted per request "
+                                                    f"({already} already contacted)")
     approval = {"approval_id": f"appr_{uuid.uuid4().hex[:12]}", "contract_id": contract_id, "supplier_ids": ids,
                 "approved_by": user.user_id, "approved_at": datetime.now(timezone.utc).isoformat()}
     await db.outreach_approvals.insert_one(dict(approval))
@@ -1372,7 +1434,11 @@ async def outreach_approve(contract_id: str, body: OutreachApprove, user: User =
 async def outreach_status(contract_id: str, user: User = Depends(current_user)):
     await _owned_by_buyer(contract_id, user)
     drop = {"_id": 0, "token_hash": 0, "optout_hash": 0, "email_hash": 0}
-    return {"outreach": await db.outreach.find({"contract_id": contract_id}, drop).sort("created_at", 1).to_list(500),
+    rows = await db.outreach.find({"contract_id": contract_id}, drop).sort("created_at", 1).to_list(500)
+    for r in rows:
+        r["invite_link"] = outreach.invite_link_for(r) if r.get("status") in ("sent", "shown_on_screen") else None
+        r.pop("token_enc", None)
+    return {"outreach": rows,
             "anchors": await db.anchors.find({"contract_id": contract_id}, {"_id": 0}).sort("created_at", 1).to_list(500)}
 
 
@@ -1533,7 +1599,7 @@ async def health():
     except Exception:
         mongo_ok = False
     body = {"status": "ok" if mongo_ok else "degraded", "mongo": mongo_ok,
-            "stripe_configured": bool(stripe.api_key), "anthropic_configured": bool(ANTHROPIC_API_KEY),
+            "stripe_configured": bool(stripe.api_key), "anthropic_configured": bool(ANTHROPIC_API_KEY), "ai_provider": ai_provider(), "email_provider": mailer.provider(), "production": PRODUCTION,
             "sealed_key_configured": sealed.key_configured(),
             "email_mode": ("allowlisted_send" if mailer.api_key() else "shown_on_screen"),
             "email_allowlist_size": len(mailer.allowlist()),
@@ -1630,9 +1696,12 @@ async def startup():
     if interval > 0:
         _sla_task = asyncio.create_task(_sla_loop(interval))
     await db.users.create_index("email", unique=True)
-    n = await seed_suppliers(db)
-    if n:
-        logger.info(f"Seeded {n} suppliers")
+    if PRODUCTION:
+        logger.info("Production mode: no suppliers are seeded; real suppliers register themselves")
+    else:
+        n = await seed_suppliers(db)
+        if n:
+            logger.info(f"Seeded {n} suppliers")
 
 
 @app.on_event("shutdown")

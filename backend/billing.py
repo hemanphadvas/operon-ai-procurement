@@ -34,8 +34,8 @@ QUOTE_PRICE_CENTS = int(os.environ.get("OPERON_QUOTE_PRICE_CENTS", "100"))
 UNIT_CENTS = {METER_REQUESTS: REQUEST_PRICE_CENTS, METER_QUOTES: QUOTE_PRICE_CENTS}
 
 GRANT_CREDITS = 300
-# Stripe credits are money. 1 credit = this many cents (default $1).
-CREDIT_VALUE_CENTS = int(os.environ.get("OPERON_CREDIT_VALUE_CENTS", "100"))
+# Stripe credits are money. 1 credit = this many cents (default 20, i.e. $0.20).
+CREDIT_VALUE_CENTS = int(os.environ.get("OPERON_CREDIT_VALUE_CENTS", "20"))
 
 SLA_DAYS = 7
 SLA_MIN_VALID_QUOTES = 3

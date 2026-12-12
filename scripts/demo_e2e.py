@@ -108,7 +108,8 @@ def goods_path():
     for c, amt in ((sup1, 31500), (sup2, 33200)):
         r = c.post("/bids", json={"contract_id": cid, "amount": amt, "timeline": "21 days", "notes": "ex works"})
         check(r.status_code == 200 and r.json().get("amount") is None, f"bid {amt} accepted, response carries no amount")
-    print("  simulated supplier:", buyer.post(f"/simulate/bid/{cid}", params={"vendor_index": 0}).status_code)
+    admin, _ = session("Admin", "admin")                      # 'Simulated supplier' is admin-only
+    print("  simulated supplier (admin):", admin.post(f"/simulate/bid/{cid}", params={"vendor_index": 0}).status_code)
     sealed_view = buyer.get("/bids", params={"contract_id": cid}).json()
     check(all(b["sealed"] and b.get("amount") is None for b in sealed_view), "buyer sees fingerprints only")
     step("Close and reveal (demo shortcut)")

@@ -3,7 +3,7 @@ Stripe network calls are replaced by an in-memory fake; see test_stripe_mock.py 
 from datetime import datetime, timedelta, timezone
 import pytest
 import stripe
-from conftest import login, run
+from conftest import login, run, simulate
 from test_api import req_body, signed, checkout_event
 
 
@@ -89,7 +89,7 @@ def test_no_meter_event_without_active_subscription(client, fake):
 def test_valid_quote_meters_once_and_invalid_do_not(client, server_mod, fake):
     subscribed_buyer(client)
     cid = post_request(client)
-    client.post(f"/api/simulate/bid/{cid}?vendor_index=0")             # simulated: never metered
+    simulate(client, cid)             # simulated: never metered
     assert [e[0] for e in fake.events] == ["OPERON_requests_posted"]
     buyer_cookies = dict(client.cookies)
     sup = supplier_matched_to(client, server_mod, cid)

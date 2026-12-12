@@ -25,7 +25,8 @@ def buyer_price_prompt(request_public: dict, market: dict, past_awards: List[dic
     system = ("You are a procurement pricing analyst. Use only the data provided. "
               "Do not guess the buyer's budget or any supplier's bid. Be brief and state your uncertainty.")
     prompt = ("Request:\n" + json.dumps(request_public, ensure_ascii=False) +
-              "\n\nMarket range (USD, demo data):\n" + json.dumps(market, ensure_ascii=False) +
+              ("\n\nMarket range (USD, sample data):\n" + json.dumps(market, ensure_ascii=False) if market
+                else "\n\nNo market data is available. Do not invent market prices; estimate only from the request text and the past awards.") +
               "\n\nPast awards for similar requests (anonymised, USD):\n" + json.dumps(past_awards, ensure_ascii=False) +
               "\n\nIn 2-3 sentences, explain a sensible price expectation for the buyer.")
     return system, prompt
@@ -36,7 +37,8 @@ def supplier_bid_prompt(request_public: dict, own_costs: dict, public_range: dic
               "You do not know the buyer's budget or any competing bid; never speculate about them. Be brief.")
     prompt = ("Request:\n" + json.dumps(request_public, ensure_ascii=False) +
               "\n\nThis supplier's own costs (USD):\n" + json.dumps(own_costs, ensure_ascii=False) +
-              "\n\nPublic price range (USD, demo data):\n" + json.dumps(public_range, ensure_ascii=False) +
+              ("\n\nPublic price range (USD, sample data):\n" + json.dumps(public_range, ensure_ascii=False) if public_range
+              else "\n\nNo public price range is available. Do not invent market prices.") +
               "\n\nComputed cost-plus figure:\n" + json.dumps(computed, ensure_ascii=False) +
               "\n\nIn 2-3 sentences, advise how to price this bid.")
     return system, prompt

@@ -79,7 +79,11 @@ def _row(k, v):
     return f"<tr><td style='padding:2px 12px 2px 0;color:#555'>{_html.escape(k)}</td><td>{_html.escape(str(v))}</td></tr>"
 
 
-def render_email(kind: str, req: dict, bid_link: str, optout_link: str, notice: Optional[dict] = None) -> dict:
+MAX_INVITES_PER_REQUEST = 5
+
+
+def render_email(kind: str, req: dict, bid_link: str, optout_link: str, notice: Optional[dict] = None,
+                 buyer_name: str = "a buyer") -> dict:
     """Identical for every recipient except the two links (this is what the round-two test relies on)."""
     unit = req["unit"]
     rows = [("Request", req["product"]), ("Type", req["type"]), ("Category", req.get("category") or "any"),
@@ -100,10 +104,15 @@ def render_email(kind: str, req: dict, bid_link: str, optout_link: str, notice: 
             "Do not forward it.</p>"
             f"<p><a href='{_html.escape(bid_link)}'>Submit your sealed bid</a></p>"
             f"<p style='color:#777;font-size:12px'>Do not want requests like this? "
-            f"<a href='{_html.escape(optout_link)}'>Opt out</a>. We will not email this address again.</p>")
+            f"<a href='{_html.escape(optout_link)}'>Opt out</a>. We will not email this address again.</p>"
+            f"<p style='color:#777;font-size:12px'>Sent by Operon ({_html.escape(mailer.sender())}) on behalf of "
+            f"{_html.escape(buyer_name)}, who chose to contact you about this request. Operon is a procurement platform; "
+            "this is not an advertisement and you will get at most one email per request.</p>")
     text = (f"{head}\n\n" + "\n".join(f"{k}: {v}" for k, v in rows) +
             f"\n\nYour bid is sealed (only a SHA-256 fingerprint is visible until close). One bid per link, do not forward.\n"
-            f"Submit your sealed bid: {bid_link}\n\nOpt out: {optout_link}\n")
+            f"Submit your sealed bid: {bid_link}\n\nOpt out: {optout_link}\n\n"
+            f"Sent by Operon ({mailer.sender()}) on behalf of {buyer_name}, who chose to contact you about this request. "
+            "Operon is a procurement platform; you get at most one email per request.\n")
     return {"subject": subject, "html": body, "text": text}
 
 
@@ -119,9 +128,16 @@ async def send_outreach(db, contract: dict, supplier_id: str, kind: str = "invit
     email = await contact_email(db, supplier_id)
     if not email:
         return {"supplier_id": supplier_id, "status": "no_email_on_file"}
+    if kind == "invite":
+        used = await db.outreach.count_documents({"contract_id": cid, "kind": "invite",
+                                                  "status": {"$in": ["sending", "sent", "shown_on_screen", "failed"]}})
+        if used >= MAX_INVITES_PER_REQUEST:
+            await sealed.append_event(db, cid, "outreach_skipped", {"provider_ref": ref, "kind": kind, "round": rnd, "reason": "cap_reached"})
+            return {"supplier_id": supplier_id, "status": "skipped_cap", "cap": MAX_INVITES_PER_REQUEST}
     token, optout_token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     doc = {"outreach_id": f"out_{uuid.uuid4().hex[:12]}", **key, "email_hash": mailer.email_hash(email),
-           "to_masked": mailer.mask(email), "token_hash": token_hash(token), "optout_hash": token_hash(optout_token),
+           "to_masked": mailer.mask(email), "token_hash": token_hash(token), "token_enc": sealed.seal_text(f"invite|{cid}|{supplier_id}", token) if sealed.key_configured() else None,
+           "optout_hash": token_hash(optout_token),
            "status": "sending", "used_at": None, "bid_id": None, "created_at": now()}
     if await is_opted_out(db, email):
         doc["status"] = "skipped_opted_out"
@@ -134,7 +150,8 @@ async def send_outreach(db, contract: dict, supplier_id: str, kind: str = "invit
         return {"supplier_id": supplier_id, "status": "skipped_opted_out"}
     bid_link = f"{frontend_url()}/invite/{token}"
     optout_link = f"{backend_url()}/api/outreach/optout/{optout_token}"
-    mail = render_email(kind, public_request({**contract, "round": rnd}), bid_link, optout_link, notice)
+    mail = render_email(kind, public_request({**contract, "round": rnd}), bid_link, optout_link, notice,
+                        buyer_name=contract.get("buyer_name") or "a buyer")
     res = await mailer.send(email, mail["subject"], mail["html"], mail["text"], headers={
         "List-Unsubscribe": f"<{optout_link}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"})
     upd = {"status": res["status"], "sent_at": now(), "message_id": res.get("message_id"), "error": res.get("error")}
@@ -282,3 +299,15 @@ async def send_anchors(db, contract_id: str, rnd: int, retry: bool = False) -> L
             "round": rnd, "recipient": ref, "mode": res["status"], "anchor_seq": anchor["seq"], "anchor_hash": anchor["hash"]})
         results.append({"recipient": ref, "status": res["status"]})
     return results
+
+
+def invite_link_for(doc: dict) -> Optional[str]:
+    """The buyer's copy of the personal bid link (decrypted on demand; the token is never stored in clear)."""
+    enc = doc.get("token_enc")
+    if not enc or doc.get("kind") != "invite":
+        return None
+    try:
+        aad = "invite|" + doc["contract_id"] + "|" + doc["supplier_id"]
+        return f"{frontend_url()}/invite/{sealed.open_text(aad, enc)}"
+    except Exception:
+        return None

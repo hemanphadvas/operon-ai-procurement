@@ -94,3 +94,15 @@ def mail(monkeypatch):
     monkeypatch.setenv("RESEND_API_KEY", "re_test_key")
     monkeypatch.setenv("OPERON_EMAIL_ALLOWLIST", "inbox1@test.dev, Inbox2@test.dev,buyer@test.dev")
     return sent
+
+
+def simulate(client, cid, vendor_index=0):
+    """The 'Simulated supplier' action is admin-only: act as an admin, then restore the caller's session."""
+    saved = dict(client.cookies)
+    client.cookies.clear()
+    login(client, "Admin", "admin@test.dev", "admin")
+    r = client.post(f"/api/simulate/bid/{cid}?vendor_index={vendor_index}")
+    client.cookies.clear()
+    for k, v in saved.items():
+        client.cookies.set(k, v)
+    return r

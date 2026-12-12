@@ -1,7 +1,7 @@
 import hashlib, hmac, json, time
 import pytest
 import stripe
-from conftest import login
+from conftest import login, simulate
 
 MANCHESTER = dict(buyer_latitude=53.4808, buyer_longitude=-2.2426, buyer_city="Manchester",
                   buyer_region="England", buyer_country="United Kingdom", location="Manchester, UK")
@@ -69,7 +69,7 @@ def test_no_automatic_bids_and_simulation_is_flagged(client):
     login(client, "Ann", "ann@example.com", "buyer")
     cid = client.post("/api/contracts", json=req_body()).json()["contract_id"]
     assert client.get(f"/api/bids?contract_id={cid}").json() == []
-    r = client.post(f"/api/simulate/bid/{cid}?vendor_index=0")
+    r = simulate(client, cid)
     assert r.status_code == 200 and r.json()["bid"]["simulated"] is True
     assert client.get(f"/api/bids?contract_id={cid}").json()[0]["simulated"] is True
 

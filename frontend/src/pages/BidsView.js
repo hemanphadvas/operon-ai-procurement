@@ -222,10 +222,12 @@ const BidsView = () => {
           <div className="flex flex-wrap gap-3">
             {!revealed && (
               <>
-                <button onClick={simulate} data-testid="simulated-supplier-button"
-                  className="px-4 py-2 rounded-xl text-sm font-medium border" style={{ borderColor: 'var(--border)', color: 'var(--text)' }}>
-                  Simulated supplier
-                </button>
+                {user && user.role === 'admin' && (
+                  <button onClick={simulate} data-testid="simulated-supplier-button"
+                    className="px-4 py-2 rounded-xl text-sm font-medium border" style={{ borderColor: 'var(--border)', color: 'var(--text)' }}>
+                    Simulated supplier (admin)
+                  </button>
+                )}
                 <button onClick={closeNow} data-testid="close-now-button"
                   className="px-4 py-2 rounded-xl text-sm font-medium border" style={{ borderColor: 'var(--border)', color: 'var(--text)' }}>
                   Close now and reveal (demo)
@@ -241,11 +243,12 @@ const BidsView = () => {
 
         {suggestion && (
           <div className="card p-4 text-sm" data-testid="ai-price-result" style={{ color: 'var(--text)' }}>
-            <div className="font-semibold mb-1">AI price suggestion (uses market ranges and past awards only; market ranges are Sample data)</div>
+            <div className="font-semibold mb-1">Price suggestion (uses the request text and past real awards only)</div>
             {suggestion.suggestion
               ? <div>About {money(suggestion.suggestion.total_usd)} ({suggestion.suggestion.basis}; {suggestion.past_awards_used} past awards used)</div>
               : <div>No market data for this category.</div>}
             {suggestion.market && <div style={{ color: 'var(--muted)' }}>Public range: {money(suggestion.market.total_low_usd)} to {money(suggestion.market.total_high_usd)} ({suggestion.market.source})</div>}
+            {suggestion.label && <div className="text-xs mt-1" data-testid="ai-label" style={{ color: '#92400E' }}>{suggestion.label}</div>}
             {suggestion.ai_text && <div className="mt-1">{suggestion.ai_text}</div>}
             {suggestion.ai_withheld_by_firewall && <div className="mt-1" style={{ color: '#B45309' }}>AI text withheld: the prompt would have contained private data.</div>}
           </div>
@@ -297,6 +300,13 @@ const BidsView = () => {
             {outreachState.outreach.map((o) => (
               <div key={o.outreach_id} className="mb-2">
                 <strong>{o.kind}{o.round > 1 ? ` r${o.round}` : ''}</strong> to {o.to_masked}: {o.status}
+                {o.invite_link && (
+                  <button type="button" data-testid={`copy-invite-${o.outreach_id}`} className="ml-2 px-2 py-0.5 text-xs border rounded"
+                    style={{ borderColor: 'var(--border)' }}
+                    onClick={async () => { try { await navigator.clipboard.writeText(o.invite_link); setMsg('Invite link copied. It works once, for one sealed bid.'); } catch (e) { window.prompt('Copy this invite link', o.invite_link); } }}>
+                    Copy invite link
+                  </button>
+                )}
                 {o.screen_email && (
                   <pre className="text-xs p-2 mt-1 border" style={{ whiteSpace: 'pre-wrap', borderColor: 'var(--border)' }}>
 {`To: ${o.screen_email.to}\nSubject: ${o.screen_email.subject}\n\n${o.screen_email.text}`}</pre>

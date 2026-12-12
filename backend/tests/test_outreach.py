@@ -31,7 +31,7 @@ def test_proposal_sends_nothing_and_lists_matched_providers(client, server_mod, 
     assert mail == []                                   # reading the proposal never sends
     nw = [r for r in p["providers"] if r["name"].startswith("Northwind")][0]
     assert nw["has_email"] and nw["email_masked"] == "i***@test.dev" and nw["selectable"] is True
-    assert p["mode"] == "email" and "approve" in p["note"].lower()
+    assert p["mode"] == "resend" and "approve" in p["note"].lower()
     assert "outreach_sent" not in chain_types(client, cid)
 
 
@@ -86,11 +86,12 @@ def test_allowlist_blocks_everything_else(client, server_mod, mail):
     assert "outreach_sent" not in types and "outreach_skipped" in types
 
 
-def test_empty_allowlist_blocks_all_sending(client, server_mod, mail, monkeypatch):
+def test_empty_allowlist_does_not_restrict(client, server_mod, mail, monkeypatch):
+    """The allowlist is enforced only when it is set."""
     monkeypatch.setenv("OPERON_EMAIL_ALLOWLIST", "")
     cid = setup(client, server_mod)
     r = client.post(f"/api/contracts/{cid}/outreach/approve", json={"supplier_ids": [northwind_id(client, cid)]})
-    assert r.json()["results"][0]["status"] == "blocked_not_allowlisted" and mail == []
+    assert r.json()["results"][0]["status"] == "sent" and len(mail) == 1
 
 
 def test_no_email_key_shows_email_on_screen(client, server_mod, mail, monkeypatch):

@@ -1,4 +1,5 @@
 """Outside anchor emails at close, and encryption of sealed fields at rest."""
+from conftest import simulate
 import json
 
 import pytest
@@ -150,7 +151,7 @@ def test_anchor_skips_opted_out_bidder_and_simulated_bids(client, server_mod, ma
     cid = post_request(client)
     bid(client, A, cid, 1000)
     as_user(client, "Buyer", C, "buyer")
-    client.post(f"/api/simulate/bid/{cid}?vendor_index=0")
+    simulate(client, cid)
     import mailer
     run(server_mod.db.optouts.insert_one({"email_hash": mailer.email_hash(A)}))
     mail.clear()
