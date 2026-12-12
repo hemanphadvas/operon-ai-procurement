@@ -54,3 +54,11 @@ def test_credit_note_request_is_valid(monkeypatch):
     inv = stripe.Invoice.construct_from({"id": "in_1", "status": "paid", "total": 9900}, "k")
     monkeypatch.setattr(stripe.Invoice, "list", staticmethod(lambda **kw: type("L", (), {"data": [inv]})()))
     assert billing.create_credit_note("cus_1", "sub_1", "contract_1", 200).startswith("cn_")
+
+
+def test_award_invoice_request_shapes_are_valid():
+    import billing
+    award = {"award_id": "award_1", "contract_id": "contract_1", "po_number": "PO-1", "tax_id": "GB123",
+             "fee_cents": 50000, "amount_cents": 9876543}
+    inv = billing.create_award_invoice("cus_1", award)
+    assert inv["status"] == "created" and inv["invoice_id"]

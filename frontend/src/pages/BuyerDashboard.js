@@ -414,7 +414,7 @@ const BuyerDashboard = () => {
                 <div className='pt-3 border-t' style={{ borderColor: 'var(--border)' }}>
                   <div className='text-sm text-right' style={{ color: 'var(--muted)' }}>
                     Bid: <span className='font-bold mono' style={{ color: 'var(--text)' }}>
-                      ${bestSupplier.best_supplier.amount.toLocaleString('en-US')}
+                      {bestSupplier.best_supplier.amount != null ? `$${bestSupplier.best_supplier.amount.toLocaleString('en-US')}` : 'sealed'}
                     </span>
                   </div>
                 </div>
@@ -442,7 +442,7 @@ const BuyerDashboard = () => {
                       <div className='flex-1 min-w-0'>
                         <div className='text-sm font-medium' style={{ color: 'var(--text)' }}>
                           {activity.event_type === 'contract_created' && `New contract: ${activity.details.product}`}
-                          {activity.event_type === 'bid_submitted' && `${activity.details.simulated ? 'Simulated bid' : 'Bid submitted'}: $${activity.details.amount?.toLocaleString()}`}
+                          {activity.event_type === 'bid_submitted' && `${activity.details.simulated ? 'Simulated sealed bid' : 'Sealed bid submitted'}${activity.details.amount != null ? `: $${activity.details.amount.toLocaleString()}` : ''}`}
                           {activity.event_type === 'vendor_invited' && 'Vendor invited to contract'}
                         </div>
                         <div className='text-xs mt-1' style={{ color: 'var(--muted)' }}>
@@ -487,7 +487,7 @@ const BuyerDashboard = () => {
                   <div className='flex-1'>
                     <div className='font-medium mb-1' style={{ color: 'var(--text)' }}>{contract.product}</div>
                     <div className='text-sm' style={{ color: 'var(--muted)' }}>
-                      {contract.type} | {contract.quantity_or_hours} {contract.type === 'service' ? 'hours' : 'units'} | {contract.location} | ${contract.target_price.toLocaleString('en-US')}
+                      {contract.type} | {contract.quantity_or_hours} {contract.type === 'service' ? 'hours' : 'units'} | {contract.location} | ${contract.target_price != null ? contract.target_price.toLocaleString('en-US') : 'n/a'}
                     </div>
                     {slaResult[contract.contract_id] && (
                       <div className='text-xs mt-1' style={{ color: 'var(--muted)' }} data-testid={`sla-result-${contract.contract_id}`}>

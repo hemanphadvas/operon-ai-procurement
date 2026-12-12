@@ -72,3 +72,26 @@ async def seed_suppliers(db) -> int:
         })
         inserted += 1
     return inserted
+
+
+# Public price ranges (USD). DEMO VALUES, not real market data. goods: per unit, services: per hour.
+MARKET_RANGES = {
+    "Steel & Metals": ("goods", "per unit", 80, 140), "Industrial Fasteners": ("goods", "per unit", 0.5, 2.5),
+    "Electronics": ("goods", "per unit", 8, 45), "Packaging": ("goods", "per unit", 0.3, 1.8),
+    "Industrial Machinery": ("goods", "per unit", 900, 6000), "Chemicals": ("goods", "per unit", 2, 12),
+    "Plastics & Polymers": ("goods", "per unit", 1.2, 4.5), "Textiles": ("goods", "per unit", 3, 15),
+    "Logistics & Freight": ("service", "per hour", 55, 110), "Warehousing": ("service", "per hour", 25, 60),
+    "Software Development": ("service", "per hour", 70, 160), "IT Consulting": ("service", "per hour", 90, 220),
+    "Facilities Maintenance": ("service", "per hour", 30, 70), "Cleaning Services": ("service", "per hour", 20, 45),
+    "Engineering Services": ("service", "per hour", 85, 190), "Customs Brokerage": ("service", "per hour", 60, 120),
+    "Marine Surveying": ("service", "per hour", 100, 200), "Design & Branding": ("service", "per hour", 60, 140),
+}
+
+
+def market_range(category, rtype):
+    """Public range for a category, or None. Never depends on any request's private data."""
+    r = MARKET_RANGES.get(category or "")
+    if not r or r[0] != rtype:
+        return None
+    return {"category": category, "type": r[0], "unit": r[2 - 1], "low": r[2], "high": r[3],
+            "source": "demo seed values, not real market data"}

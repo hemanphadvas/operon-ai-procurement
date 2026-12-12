@@ -15,8 +15,12 @@ import stripe
 from anthropic import AsyncAnthropic
 
 import billing
-from matching import match_suppliers
-from seed import seed_suppliers, CITY_PRESETS, GOODS_CATEGORIES, SERVICE_CATEGORIES
+import sealed
+import ai_firewall
+from pymongo.errors import DuplicateKeyError
+from fastapi.responses import JSONResponse
+from matching import match_suppliers, in_reach, category_score
+from seed import seed_suppliers, CITY_PRESETS, GOODS_CATEGORIES, SERVICE_CATEGORIES, MARKET_RANGES, market_range
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -87,6 +91,7 @@ class Offers(BaseModel):
 
 class SupplierProfile(BaseModel):
     user_id: str
+    costs: Optional[Dict] = None
     offers: Offers = Offers()
     categories: List[str] = []
     location: str = ""
@@ -109,6 +114,8 @@ class SupplierProfileCreate(BaseModel):
     company_name: Optional[str] = None
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
+    unit_cost: Optional[float] = Field(default=None, ge=0)      # USD per unit (goods) or hour (service); private
+    margin_pct: Optional[float] = Field(default=None, ge=0, le=1000)
 
 
 class Reach(BaseModel):
@@ -137,7 +144,11 @@ class Contract(BaseModel):
     category: Optional[str] = None
     scope: str = ""
     quantity_or_hours: float
-    target_price: float
+    target_price: Optional[float] = None    # buyer's private budget: only returned to the buyer who set it
+    close_at: str = ""
+    closed_at: Optional[str] = None
+    revealed_at: Optional[str] = None
+    award_id: Optional[str] = None
     location: str
     timeline: str
     reach: Reach = Reach(type='global')
@@ -166,27 +177,39 @@ class ContractCreate(BaseModel):
     buyer_city: Optional[str] = None
     buyer_region: Optional[str] = None
     buyer_country: Optional[str] = None
+    close_at: Optional[datetime] = None     # bids are sealed until then; default 7 days
+
+
+class AwardCreate(BaseModel):
+    bid_id: str
+    po_number: str = Field(min_length=1, max_length=140)
+    tax_id: str = Field(min_length=1, max_length=140)
 
 
 class Bid(BaseModel):
     bid_id: str
     contract_id: str
-    supplier_id: str
-    supplier_name: str
-    amount: float
-    timeline: str
-    notes: str
+    fingerprint: str
     status: str
     simulated: bool = False
     valid: bool = False
+    sealed: bool = True
     created_at: str
+    # Absent (None) until the request closes and bids are revealed
+    supplier_id: Optional[str] = None
+    supplier_name: Optional[str] = None
+    amount: Optional[float] = None
+    timeline: Optional[str] = None
+    notes: Optional[str] = None
+    salt: Optional[str] = None
+    hash_verified: Optional[bool] = None
 
 
 class BidCreate(BaseModel):
     contract_id: str
-    amount: float = Field(gt=0)
-    timeline: str
-    notes: str
+    amount: float = Field(gt=0, le=1_000_000_000)
+    timeline: str = Field(max_length=200)
+    notes: str = Field(default="", max_length=2000)
 
 
 class Match(BaseModel):
@@ -328,6 +351,7 @@ def _profile_doc(user_id: str, p: SupplierProfileCreate, rating: float = 0.0) ->
         "location": f"{p.city}, {p.country}",
         "capacity": p.capacity, "company_name": p.company_name,
         "latitude": p.latitude, "longitude": p.longitude, "rating": rating,
+        "costs": {"unit_cost": p.unit_cost, "margin_pct": p.margin_pct},
     }
 
 
@@ -396,27 +420,39 @@ async def run_matching(contract_id: str) -> List[dict]:
 
 
 async def summarize_matches(contract_id: str, contract: dict, matches: List[dict]):
+    # No target price here: the buyer's private budget never goes to an AI prompt.
     lines = "\n".join(f"- {m['supplier_name']} score {m['score']} ({m['ai_recommendation']})" for m in matches[:5])
-    text = await llm_text(
-        "You are a procurement analyst. Be concise and factual. Use only the data given.",
-        f"Request: {contract['product']} ({contract['type']}), scope: {contract['scope']}, "
-        f"quantity/hours: {contract['quantity_or_hours']}, target price USD {contract['target_price']}.\n"
-        f"Matched suppliers (already filtered by reach):\n{lines}\n"
-        "In 2 sentences, say which supplier looks strongest and why.")
+    system = "You are a procurement analyst. Be concise and factual. Use only the data given."
+    prompt = (f"Request: {contract['product']} ({contract['type']}), scope: {contract['scope']}, "
+              f"quantity/hours: {contract['quantity_or_hours']}.\n"
+              f"Matched suppliers (already filtered by reach):\n{lines}\n"
+              "In 2 sentences, say which supplier looks strongest and why.")
+    text = (await _firewalled_ai(contract, system, prompt))["ai_text"]
     if text:
         await db.contracts.update_one({"contract_id": contract_id}, {"$set": {"ai_summary": text}})
 
 
 async def create_request(contract: ContractCreate, user: User) -> dict:
+    now = datetime.now(timezone.utc)
+    close_at = contract.close_at or (now + timedelta(days=7))
+    if close_at.tzinfo is None:
+        close_at = close_at.replace(tzinfo=timezone.utc)
+    if close_at <= now + timedelta(seconds=30) or close_at > now + timedelta(days=90):
+        raise HTTPException(status_code=422, detail="close_at must be between 30 seconds and 90 days from now")
+    data = contract.model_dump()
+    data["close_at"] = close_at.isoformat()
     doc = {
         "contract_id": f"contract_{uuid.uuid4().hex[:12]}",
-        "buyer_id": user.user_id, "buyer_name": user.name,
-        **contract.model_dump(),
-        "status": "posted", "created_at": datetime.now(timezone.utc).isoformat(),
+        "buyer_id": user.user_id, "buyer_name": user.name, **data,
+        "status": "posted", "created_at": now.isoformat(),
+        "closed_at": None, "revealed_at": None,
     }
     await db.contracts.insert_one(dict(doc))
-    await log_activity("contract_created", user.user_id, {
-        "contract_id": doc["contract_id"], "product": doc["product"], "target_price": doc["target_price"]})
+    await sealed.append_event(db, doc["contract_id"], "request", {
+        "title": doc["product"], "type": doc["type"], "category": doc["category"],
+        "quantity_or_hours": doc["quantity_or_hours"], "reach_type": doc["reach"]["type"],
+        "close_at": doc["close_at"], "buyer_id": user.user_id})
+    await log_activity("contract_created", user.user_id, {"contract_id": doc["contract_id"], "product": doc["product"]})
     await run_matching(doc["contract_id"])
     try:
         await billing.meter(db, "request", user.user_id, doc["contract_id"])
@@ -425,19 +461,37 @@ async def create_request(contract: ContractCreate, user: User) -> dict:
     return await db.contracts.find_one({"contract_id": doc["contract_id"]}, {"_id": 0})
 
 
+def contract_out(c: dict, user: User) -> dict:
+    """The buyer's private budget and AI notes are only ever returned to the buyer who owns the request."""
+    out = dict(c)
+    if user.user_id != c["buyer_id"]:
+        out["target_price"] = None
+        out["ai_summary"] = None
+    return out
+
+
 @api_router.post("/contracts", response_model=Contract)
 @api_router.post("/requests", response_model=Contract)
 async def create_contract(contract: ContractCreate, user: User = Depends(current_user)):
     if user.role not in ("buyer", "admin"):
         raise HTTPException(status_code=403, detail="Only buyers can post requests")
-    return Contract(**await create_request(contract, user))
+    return Contract(**contract_out(await create_request(contract, user), user))
 
 
 @api_router.get("/contracts", response_model=List[Contract])
 @api_router.get("/requests", response_model=List[Contract])
 async def get_contracts(user: User = Depends(current_user)):
-    q = {"buyer_id": user.user_id} if user.role == "buyer" else {}
-    return [Contract(**c) for c in await db.contracts.find(q, {"_id": 0}).to_list(1000)]
+    if user.role == "supplier":
+        ids = [m["contract_id"] for m in await db.matches.find({"supplier_id": user.user_id}, {"_id": 0}).to_list(5000)]
+        q = {"contract_id": {"$in": ids}}
+    elif user.role == "buyer":
+        q = {"buyer_id": user.user_id}
+    else:
+        q = {}
+    out = []
+    for c in await db.contracts.find(q, {"_id": 0}).to_list(1000):
+        out.append(Contract(**contract_out(await sealed.ensure_closed(db, c), user)))
+    return out
 
 
 def _last7(items: List[dict]) -> Dict[str, int]:
@@ -455,9 +509,10 @@ def _last7(items: List[dict]) -> Dict[str, int]:
 
 @api_router.get("/contracts/stats", response_model=ContractStats)
 async def get_contract_stats(user: User = Depends(current_user)):
-    q = {"buyer_id": user.user_id} if user.role == "buyer" else {}
+    q = {"buyer_id": user.user_id} if user.role == "buyer" else ({} if user.role == "admin" else {"contract_id": None})
     contracts = await db.contracts.find(q, {"_id": 0}).to_list(1000)
-    bids = await db.bids.find({}, {"_id": 0}).to_list(1000)
+    ids = [c["contract_id"] for c in contracts]
+    bids = await db.bids.find({"contract_id": {"$in": ids}}, {"_id": 0}).to_list(1000)
     return {
         "total_contracts": len(contracts),
         "active_bidding": len([c for c in contracts if c["status"] in ["bidding", "matched"]]),
@@ -468,22 +523,27 @@ async def get_contract_stats(user: User = Depends(current_user)):
 
 
 async def _get_owned_contract(contract_id: str, user: User) -> dict:
-    contract = await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
-    if not contract:
+    """Load a request the caller may see (owner, admin, or a supplier matched to it), closing it if its deadline passed."""
+    c = await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
+    if not c:
         raise HTTPException(status_code=404, detail="Contract not found")
-    if user.role == "buyer" and contract["buyer_id"] != user.user_id:
+    allowed = user.role == "admin" or c["buyer_id"] == user.user_id
+    if not allowed and user.role == "supplier":
+        allowed = bool(await db.matches.find_one({"contract_id": contract_id, "supplier_id": user.user_id}))
+    if not allowed:
         raise HTTPException(status_code=403, detail="Not authorized")
-    return contract
+    return await sealed.ensure_closed(db, c)
 
 
 @api_router.get("/contracts/{contract_id}", response_model=Contract)
 async def get_contract(contract_id: str, user: User = Depends(current_user)):
-    return Contract(**await _get_owned_contract(contract_id, user))
+    return Contract(**contract_out(await _get_owned_contract(contract_id, user), user))
 
 
 @api_router.put("/contracts/{contract_id}/status")
-async def update_contract_status(contract_id: str, status: Literal['posted', 'matched', 'bidding', 'awarded', 'completed'],
+async def update_contract_status(contract_id: str, status: Literal['posted', 'matched', 'bidding', 'closed'],
                                  user: User = Depends(current_user)):
+    """Manual status override. Awarding goes through /award; closing through /close."""
     contract = await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
     if not contract:
         raise HTTPException(status_code=404, detail="Contract not found")
@@ -493,7 +553,48 @@ async def update_contract_status(contract_id: str, status: Literal['posted', 'ma
     return {"message": "Contract status updated"}
 
 
-# ---------------------------------------------------------------- bids
+@api_router.post("/contracts/{contract_id}/close")
+async def close_now(contract_id: str, user: User = Depends(current_user)):
+    """Buyer closes bidding now (demo shortcut for waiting until close_at). Reveals all bids."""
+    c = await _get_owned_contract(contract_id, user)
+    if c["buyer_id"] != user.user_id:
+        raise HTTPException(status_code=403, detail="Only the buyer can close the request")
+    if not sealed.is_revealed(c):
+        await db.contracts.update_one({"contract_id": contract_id, "closed_at": None},
+                                      {"$set": {"close_at": datetime.now(timezone.utc).isoformat()}})
+        c = await sealed.close_request(db, contract_id, "buyer_closed")
+    return {"closed_at": c["closed_at"], "revealed_at": c.get("revealed_at")}
+
+
+# ---------------------------------------------------------------- bids (sealed until close)
+async def _seal_bid(contract: dict, supplier_id: str, supplier_name: str, amount: float, timeline: str,
+                    notes: str, simulated: bool, valid: bool, created_at: str) -> dict:
+    cents = sealed.amount_to_cents(amount)
+    salt = sealed.new_salt()
+    return {
+        "bid_id": f"bid_{uuid.uuid4().hex[:12]}", "contract_id": contract["contract_id"],
+        "supplier_id": supplier_id, "supplier_name": supplier_name,
+        "amount_cents": cents, "timeline": timeline, "notes": notes, "salt": salt,
+        "fingerprint": sealed.bid_fingerprint(contract["contract_id"], supplier_id, cents, timeline, notes, salt),
+        "status": "submitted", "simulated": simulated, "valid": valid, "revealed": False,
+        "created_at": created_at,
+    }
+
+
+async def _store_bid(contract: dict, doc: dict) -> dict:
+    """Insert, log in the chain, and undo if the request closed while we were writing."""
+    await db.bids.insert_one(dict(doc))
+    cur = await db.contracts.find_one({"contract_id": contract["contract_id"]}, {"_id": 0})
+    if cur.get("closed_at") and sealed.parse_dt(cur["closed_at"]) <= sealed.parse_dt(doc["created_at"]):
+        await db.bids.delete_one({"bid_id": doc["bid_id"]})
+        raise HTTPException(status_code=409, detail="Bidding is closed")
+    await sealed.append_event(db, contract["contract_id"], "bid", {
+        "bid_id": doc["bid_id"], "supplier_id": doc["supplier_id"], "fingerprint": doc["fingerprint"]})
+    if cur["status"] in ("matched", "posted"):
+        await db.contracts.update_one({"contract_id": contract["contract_id"]}, {"$set": {"status": "bidding"}})
+    return doc
+
+
 @api_router.post("/bids", response_model=Bid)
 async def create_bid(bid: BidCreate, user: User = Depends(current_user)):
     if user.role != "supplier":
@@ -501,90 +602,102 @@ async def create_bid(bid: BidCreate, user: User = Depends(current_user)):
     contract = await db.contracts.find_one({"contract_id": bid.contract_id}, {"_id": 0})
     if not contract:
         raise HTTPException(status_code=404, detail="Contract not found")
+    contract = await sealed.ensure_closed(db, contract)
+    if sealed.is_closed(contract) or contract["status"] in ("closed", "awarded", "completed"):
+        raise HTTPException(status_code=409, detail="Bidding is closed for this request")
     # A "valid quote": from a supplier matched to this request, amount > 0 (model-enforced),
-    # first quote from that supplier, request still open, and not simulated.
+    # first quote from that supplier, request open, and not simulated.
     if not await db.matches.find_one({"contract_id": bid.contract_id, "supplier_id": user.user_id}):
         raise HTTPException(status_code=403, detail="You were not matched to this request")
     if await db.bids.find_one({"contract_id": bid.contract_id, "supplier_id": user.user_id}):
         raise HTTPException(status_code=409, detail="You already quoted on this request")
-    if contract["status"] in ("awarded", "completed"):
-        raise HTTPException(status_code=409, detail="Request is closed")
-    bid_doc = {
-        "bid_id": f"bid_{uuid.uuid4().hex[:12]}", "contract_id": bid.contract_id,
-        "supplier_id": user.user_id, "supplier_name": user.name, "amount": bid.amount,
-        "timeline": bid.timeline, "notes": bid.notes, "status": "submitted", "simulated": False, "valid": True,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-    await db.bids.insert_one(dict(bid_doc))
+    doc = await _seal_bid(contract, user.user_id, user.name, bid.amount, bid.timeline, bid.notes,
+                          simulated=False, valid=True, created_at=datetime.now(timezone.utc).isoformat())
+    await _store_bid(contract, doc)
     try:
-        await billing.meter(db, "quote", contract["buyer_id"], bid_doc["bid_id"])
+        await billing.meter(db, "quote", contract["buyer_id"], doc["bid_id"])
     except Exception as e:
         logger.error(f"Quote meter failed: {e}")
     await log_activity("bid_submitted", user.user_id, {
-        "bid_id": bid_doc["bid_id"], "contract_id": bid.contract_id, "amount": bid.amount})
-    if contract["status"] in ("matched", "posted"):
-        await db.contracts.update_one({"contract_id": bid.contract_id}, {"$set": {"status": "bidding"}})
-    asyncio.create_task(notify_new_bid(contract["buyer_id"], bid_doc["bid_id"]))
-    return Bid(**bid_doc)
+        "bid_id": doc["bid_id"], "contract_id": bid.contract_id, "fingerprint": doc["fingerprint"]})
+    asyncio.create_task(notify_new_bid(contract["buyer_id"], doc["bid_id"]))
+    return Bid(**sealed.bid_view(doc, contract, user.user_id, user.role))
 
 
 @api_router.get("/bids", response_model=List[Bid])
 async def get_bids(contract_id: Optional[str] = None, user: User = Depends(current_user)):
+    out = []
     if contract_id:
-        await _get_owned_contract(contract_id, user)
-        bids = await db.bids.find({"contract_id": contract_id}, {"_id": 0}).to_list(1000)
-    elif user.role == "supplier":
-        bids = await db.bids.find({"supplier_id": user.user_id}, {"_id": 0}).to_list(1000)
+        contract = await _get_owned_contract(contract_id, user)
+        for b in await db.bids.find({"contract_id": contract_id}, {"_id": 0}).sort("created_at", 1).to_list(1000):
+            out.append(sealed.bid_view(b, contract, user.user_id, user.role))
     else:
-        contracts = await db.contracts.find({"buyer_id": user.user_id}, {"_id": 0}).to_list(1000)
-        bids = await db.bids.find({"contract_id": {"$in": [c["contract_id"] for c in contracts]}}, {"_id": 0}).to_list(1000)
-    return [Bid(**b) for b in bids]
+        if user.role == "supplier":
+            bids = await db.bids.find({"supplier_id": user.user_id}, {"_id": 0}).to_list(1000)
+        else:
+            ids = [c["contract_id"] for c in await db.contracts.find({"buyer_id": user.user_id}, {"_id": 0}).to_list(1000)]
+            bids = await db.bids.find({"contract_id": {"$in": ids}}, {"_id": 0}).to_list(1000)
+        cache = {}
+        for b in bids:
+            if b["contract_id"] not in cache:
+                c = await db.contracts.find_one({"contract_id": b["contract_id"]}, {"_id": 0})
+                cache[b["contract_id"]] = await sealed.ensure_closed(db, c)
+            out.append(sealed.bid_view(b, cache[b["contract_id"]], user.user_id, user.role))
+    return [Bid(**o) for o in out]
 
 
 async def _score_bids(contract: dict, bids: List[dict]) -> List[dict]:
+    """Only called with revealed bids."""
     scored = []
     for bid in bids:
+        amount = bid["amount_cents"] / 100
         score = 0.0
-        if bid["amount"] <= contract["target_price"]:
-            score += (1 - bid["amount"] / contract["target_price"]) * 50
+        if amount <= contract["target_price"]:
+            score += (1 - amount / contract["target_price"]) * 50
         supplier = await db.supplier_profiles.find_one({"user_id": bid["supplier_id"]}, {"_id": 0})
         if supplier:
             score += supplier.get("rating", 0) * 10
-        scored.append({**bid, "score": round(score, 2)})
+        scored.append({**sealed.bid_view(bid, contract, contract["buyer_id"], "buyer"), "score": round(score, 2)})
     scored.sort(key=lambda x: x["score"], reverse=True)
     return scored
 
 
 @api_router.get("/bids/ai-recommendations/{contract_id}")
 async def get_bid_recommendations(contract_id: str, user: User = Depends(current_user)):
+    """Post-close analysis of REVEALED bids. Not one of the two firewalled suggestion features."""
     contract = await _get_owned_contract(contract_id, user)
+    if contract["buyer_id"] != user.user_id and user.role != "admin":
+        raise HTTPException(status_code=403, detail="Not authorized")
+    if not sealed.is_revealed(contract):
+        return {"sealed": True, "recommendations": [], "best_match": None,
+                "analysis": f"Bids are sealed until {contract['close_at']}"}
     bids = await db.bids.find({"contract_id": contract_id}, {"_id": 0}).to_list(1000)
     if not bids:
-        return {"recommendations": [], "analysis": "No bids submitted yet", "best_match": None}
+        return {"sealed": False, "recommendations": [], "analysis": "No bids submitted", "best_match": None}
     scored = await _score_bids(contract, bids)
-    bid_summary = "\n".join(
-        f"Bid {i+1}: {b['supplier_name']}, USD {b['amount']}, {b['timeline']}, notes: {b['notes']}"
-        f"{' (simulated)' if b.get('simulated') else ''}" for i, b in enumerate(bids))
+    bid_summary = "\n".join(f"Bid {i+1}: {b['supplier_name']}, USD {b['amount']}, {b['timeline']}, notes: {b['notes']}"
+                            f"{' (simulated)' if b['simulated'] else ''}" for i, b in enumerate(scored))
     analysis = await llm_text(
         "You are an AI procurement analyst. Compare bids on price, timeline and supplier reputation. Use only the data given.",
-        f"Request: {contract['product']} ({contract['type']}), target price USD {contract['target_price']}, "
-        f"timeline {contract['timeline']}.\n\nBids:\n{bid_summary}\n\nGive a 2-3 sentence recommendation.")
-    return {"recommendations": scored,
+        f"Request: {contract['product']} ({contract['type']}), timeline {contract['timeline']}.\n\n"
+        f"Revealed bids:\n{bid_summary}\n\nGive a 2-3 sentence recommendation.")
+    return {"sealed": False, "recommendations": scored,
             "analysis": analysis or "AI analysis unavailable (no ANTHROPIC_API_KEY or call failed). Ranking is rule-based.",
             "best_match": scored[0]}
 
 
 @api_router.get("/contracts/{contract_id}/supplier-locations")
 async def get_supplier_locations(contract_id: str, user: User = Depends(current_user)):
-    await _get_owned_contract(contract_id, user)
-    bids = await db.bids.find({"contract_id": contract_id}, {"_id": 0}).to_list(1000)
+    contract = await _get_owned_contract(contract_id, user)
+    if not sealed.is_revealed(contract) or user.role == "supplier":
+        return {"locations": []}
     locations = []
-    for bid in bids:
+    for bid in await db.bids.find({"contract_id": contract_id}, {"_id": 0}).to_list(1000):
         sp = await db.supplier_profiles.find_one({"user_id": bid["supplier_id"]}, {"_id": 0})
         if sp and sp.get("latitude") is not None and sp.get("longitude") is not None:
             locations.append({"supplier_name": bid["supplier_name"], "latitude": sp["latitude"],
                               "longitude": sp["longitude"], "location": sp["location"],
-                              "bid_amount": bid["amount"]})
+                              "bid_amount": bid["amount_cents"] / 100})
     return {"locations": locations}
 
 
@@ -664,46 +777,31 @@ async def update_theme_preferences(update: ThemeUpdate, user: User = Depends(cur
 # ---------------------------------------------------------------- simulation (clearly labelled)
 @api_router.post("/simulate/bid/{contract_id}")
 async def simulate_bid_submission(contract_id: str, vendor_index: int = 0, user: User = Depends(current_user)):
-    """'Simulated supplier' button: a matched supplier bids. Bid is flagged simulated=True."""
+    """'Simulated supplier' button: a matched supplier submits a SEALED bid, flagged simulated=True.
+    Same hashing and chain path as a real bid; never metered, never a valid quote."""
     contract = await _get_owned_contract(contract_id, user)
+    if contract["buyer_id"] != user.user_id:
+        raise HTTPException(status_code=403, detail="Only the buyer can simulate suppliers")
+    if sealed.is_closed(contract):
+        raise HTTPException(status_code=409, detail="Bidding is closed for this request")
     matches = await db.matches.find({"contract_id": contract_id}, {"_id": 0}).sort("score", -1).to_list(50)
     if vendor_index < 0 or vendor_index >= len(matches):
         raise HTTPException(status_code=404, detail="No matched supplier at this index")
     match = matches[vendor_index]
     existing = await db.bids.find_one({"contract_id": contract_id, "supplier_id": match["supplier_id"]}, {"_id": 0})
     if existing:
-        return {"message": "Bid already submitted", "bid": existing}
-    bid_doc = {
-        "bid_id": f"bid_{uuid.uuid4().hex[:12]}", "contract_id": contract_id,
-        "supplier_id": match["supplier_id"], "supplier_name": match["supplier_name"],
-        "amount": round(contract["target_price"] * (0.9 + 0.04 * vendor_index), 2),
-        "timeline": contract["timeline"], "notes": "Simulated supplier bid (demo data, not a real offer)",
-        "status": "submitted", "simulated": True, "valid": False,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-    await db.bids.insert_one(dict(bid_doc))
+        return {"message": "Bid already submitted", "bid": sealed.bid_view(existing, contract, user.user_id, user.role)}
+    doc = await _seal_bid(
+        contract, match["supplier_id"], match["supplier_name"],
+        round(contract["target_price"] * (0.9 + 0.04 * vendor_index), 2), contract["timeline"],
+        "Simulated supplier bid (demo data, not a real offer)", simulated=True, valid=False,
+        created_at=datetime.now(timezone.utc).isoformat())
+    await _store_bid(contract, doc)
     await db.matches.update_one({"match_id": match["match_id"]}, {"$set": {"status": "bid_submitted"}})
-    if contract["status"] in ("posted", "matched"):
-        await db.contracts.update_one({"contract_id": contract_id}, {"$set": {"status": "bidding"}})
     await log_activity("bid_submitted", match["supplier_id"], {
-        "bid_id": bid_doc["bid_id"], "contract_id": contract_id, "amount": bid_doc["amount"],
+        "bid_id": doc["bid_id"], "contract_id": contract_id, "fingerprint": doc["fingerprint"],
         "vendor_name": match["supplier_name"], "simulated": True})
-    return {"message": "Simulated bid submitted", "bid": bid_doc}
-
-
-@api_router.post("/contracts/{contract_id}/select-vendor")
-async def select_vendor(contract_id: str, bid_id: str, user: User = Depends(current_user)):
-    contract = await _get_owned_contract(contract_id, user)
-    bid = await db.bids.find_one({"bid_id": bid_id, "contract_id": contract_id}, {"_id": 0})
-    if not bid:
-        raise HTTPException(status_code=404, detail="Bid not found")
-    await db.contracts.update_one({"contract_id": contract_id}, {"$set": {
-        "status": "completed", "selected_bid_id": bid_id,
-        "selected_vendor": bid["supplier_name"], "final_amount": bid["amount"]}})
-    await db.bids.update_one({"bid_id": bid_id}, {"$set": {"status": "awarded"}})
-    await log_activity("contract_completed", user.user_id, {
-        "contract_id": contract_id, "vendor_name": bid["supplier_name"], "amount": bid["amount"]})
-    return {"message": "Contract successfully fulfilled", "vendor": bid["supplier_name"], "amount": bid["amount"]}
+    return {"message": "Simulated bid submitted (sealed)", "bid": sealed.bid_view(doc, contract, user.user_id, user.role)}
 
 
 # ---------------------------------------------------------------- activity / metrics / map
@@ -716,50 +814,72 @@ async def log_activity(event_type: str, user_id: str, details: dict):
         logger.error(f"Activity logging failed: {e}")
 
 
+async def _scope_contract_ids(user: User) -> List[str]:
+    if user.role == "buyer":
+        q = {"buyer_id": user.user_id}
+    elif user.role == "admin":
+        q = {}
+    else:
+        return [m["contract_id"] for m in await db.matches.find({"supplier_id": user.user_id}, {"_id": 0}).to_list(5000)]
+    return [c["contract_id"] for c in await db.contracts.find(q, {"_id": 0}).to_list(5000)]
+
+
 @api_router.get("/metrics/live")
 async def get_live_metrics(user: User = Depends(current_user)):
-    total_invites = await db.vendor_invitations.count_documents({})
-    total_bids = await db.bids.count_documents({})
-    bids = await db.bids.find({}, {"_id": 0}).to_list(1000)
-    contracts = await db.contracts.find({}, {"_id": 0}).to_list(1000)
-    avg_bid = sum(b["amount"] for b in bids) / len(bids) if bids else 0
-    avg_target = sum(c["target_price"] for c in contracts) / len(contracts) if contracts else 0
+    ids = await _scope_contract_ids(user)
+    contracts = await db.contracts.find({"contract_id": {"$in": ids}}, {"_id": 0}).to_list(1000)
+    bids = await db.bids.find({"contract_id": {"$in": ids}}, {"_id": 0}).to_list(1000)
+    total_invites = await db.vendor_invitations.count_documents({"contract_id": {"$in": ids}})
+    revealed = [b for b in bids if b.get("revealed")]       # sealed amounts never enter an average
+    avg_bid = sum(b["amount_cents"] for b in revealed) / 100 / len(revealed) if revealed else None
+    own_targets = [c["target_price"] for c in contracts if c["buyer_id"] == user.user_id]
     return {
-        "total_invites": total_invites, "total_bids": total_bids,
-        "response_rate": round(total_bids / total_invites * 100, 1) if total_invites else 0,
-        "avg_bid_price": round(avg_bid, 2), "avg_target_price": round(avg_target, 2),
-        "invited_vendors": await db.vendor_invitations.count_documents({"status": "sent"}),
-        "active_bids": await db.bids.count_documents({"status": "submitted"}),
+        "total_invites": total_invites, "total_bids": len(bids),
+        "response_rate": round(len(bids) / total_invites * 100, 1) if total_invites else 0,
+        "avg_bid_price": round(avg_bid, 2) if avg_bid is not None else None,
+        "avg_target_price": round(sum(own_targets) / len(own_targets), 2) if own_targets else None,
+        "invited_vendors": total_invites,
+        "active_bids": len([b for b in bids if b["status"] == "submitted"]),
     }
 
 
 @api_router.get("/activity/feed")
 async def get_activity_feed(limit: int = 20, user: User = Depends(current_user)):
-    acts = await db.activity_feed.find({}, {"_id": 0}).sort("timestamp", -1).limit(limit).to_list(limit)
+    q = {}
+    if user.role == "buyer":
+        q = {"details.contract_id": {"$in": await _scope_contract_ids(user)}}
+    elif user.role == "supplier":
+        q = {"user_id": user.user_id}
+    acts = await db.activity_feed.find(q, {"_id": 0}).sort("timestamp", -1).limit(limit).to_list(limit)
     return {"activities": acts}
 
 
 @api_router.get("/ai/best-supplier/{contract_id}")
 async def get_best_supplier(contract_id: str, user: User = Depends(current_user)):
     contract = await _get_owned_contract(contract_id, user)
+    if contract["buyer_id"] != user.user_id and user.role != "admin":
+        raise HTTPException(status_code=403, detail="Not authorized")
+    if not sealed.is_revealed(contract):
+        return {"best_supplier": None, "score": 0, "reason": "Bids are sealed until close"}
     bids = await db.bids.find({"contract_id": contract_id}, {"_id": 0}).to_list(1000)
     if not bids:
-        return {"best_supplier": None, "score": 0, "reason": "No bids received yet"}
-    scored = await _score_bids(contract, bids)
-    best = scored[0]
+        return {"best_supplier": None, "score": 0, "reason": "No bids received"}
+    best = (await _score_bids(contract, bids))[0]
     reasons = []
     if best["amount"] <= contract["target_price"]:
         reasons.append(f"At or under target (${best['amount']:,.0f})")
     sp = await db.supplier_profiles.find_one({"user_id": best["supplier_id"]}, {"_id": 0})
     if sp and sp.get("rating", 0) > 4:
-        reasons.append(f"High rating ({sp['rating']}/5)")
+        reasons.append(f"Rating {sp['rating']}/5 (self-declared, unverified)")
     best["reason"] = ", ".join(reasons)
     return {"best_supplier": best, "score": best["score"], "reason": best["reason"]}
 
 
 @api_router.get("/map/vendors")
 async def get_map_vendors(contract_id: Optional[str] = None, user: User = Depends(current_user)):
-    """Suppliers on the map. With contract_id, only that request's matched suppliers."""
+    """Suppliers on the map. With contract_id, only that request's matched suppliers.
+    Suppliers never see which competitors have bid."""
+    show_status = user.role != "supplier"
     if contract_id:
         await _get_owned_contract(contract_id, user)
         ids = [m["supplier_id"] for m in await db.matches.find({"contract_id": contract_id}, {"_id": 0}).to_list(100)]
@@ -771,10 +891,11 @@ async def get_map_vendors(contract_id: Optional[str] = None, user: User = Depend
         if s.get("latitude") is None or s.get("longitude") is None:
             continue
         u = await db.users.find_one({"user_id": s["user_id"]}, {"_id": 0})
-        bid_q = {"supplier_id": s["user_id"], **({"contract_id": contract_id} if contract_id else {})}
-        bid_count = await db.bids.count_documents(bid_q)
-        invited = await db.vendor_invitations.count_documents(
-            {"vendor_id": s["user_id"], **({"contract_id": contract_id} if contract_id else {})})
+        bid_count = invited = 0
+        if show_status:
+            scope = {"contract_id": contract_id} if contract_id else {}
+            bid_count = await db.bids.count_documents({"supplier_id": s["user_id"], **scope})
+            invited = await db.vendor_invitations.count_documents({"vendor_id": s["user_id"], **scope})
         status, color = ("bid_submitted", "green") if bid_count else (("invited", "yellow") if invited else ("none", "blue"))
         out.append({"user_id": s["user_id"], "name": (u or {}).get("name", "Unknown"),
                     "latitude": s["latitude"], "longitude": s["longitude"], "location": s.get("location", ""),
@@ -863,6 +984,294 @@ async def billing_webhook(request: Request):
     return {"received": True, "result": result}
 
 
+# ---------------------------------------------------------------- public transparency: fingerprints and chain
+async def _public_contract(contract_id: str) -> dict:
+    c = await db.contracts.find_one({"contract_id": contract_id}, {"_id": 0})
+    if not c:
+        raise HTTPException(status_code=404, detail="Request not found")
+    return await sealed.ensure_closed(db, c)
+
+
+@api_router.get("/public/requests/{contract_id}/fingerprints")
+async def public_fingerprints(contract_id: str):
+    """No login needed. Only commitments are public: the amounts stay hidden until close."""
+    c = await _public_contract(contract_id)
+    bids = await db.bids.find({"contract_id": contract_id}, {"_id": 0}).sort("created_at", 1).to_list(1000)
+    chain = await sealed.verify_chain(db, contract_id)
+    return {"contract_id": contract_id, "type": c["type"], "close_at": c["close_at"],
+            "closed": sealed.is_closed(c), "revealed": sealed.is_revealed(c),
+            "bids": [{"bid_id": b["bid_id"], "fingerprint": b["fingerprint"], "created_at": b["created_at"]} for b in bids],
+            "chain_head": chain["head"], "hash_spec": "sha256(JSON.stringify([\"operon-bid-v1\", contract_id, supplier_id, amount_cents, timeline, notes, salt]))"}
+
+
+@api_router.get("/public/requests/{contract_id}/chain")
+async def public_chain(contract_id: str):
+    """No login needed. Recomputes every link now and says whether the chain is intact."""
+    await _public_contract(contract_id)
+    return await sealed.verify_chain(db, contract_id)
+
+
+@api_router.get("/contracts/{contract_id}/verify-bids")
+async def verify_bids(contract_id: str, user: User = Depends(current_user)):
+    """Server-side recomputation of every revealed bid hash. The UI also recomputes in the browser."""
+    contract = await _get_owned_contract(contract_id, user)
+    if not sealed.is_revealed(contract):
+        raise HTTPException(status_code=409, detail="Bids are still sealed")
+    rows = []
+    for b in await db.bids.find({"contract_id": contract_id}, {"_id": 0}).to_list(1000):
+        recomputed = sealed.fingerprint_of_doc(b)
+        rows.append({"bid_id": b["bid_id"], "published_fingerprint": b["fingerprint"],
+                     "recomputed": recomputed, "match": recomputed == b["fingerprint"]})
+    return {"all_match": all(r["match"] for r in rows), "bids": rows}
+
+
+# ---------------------------------------------------------------- trust card
+UNVERIFIED_CHECKS = [
+    ("Business registration", "no company-registry check is implemented"),
+    ("Tax / VAT ID", "no tax-ID validation is implemented"),
+    ("Sanctions screening", "no screening is implemented"),
+    ("Insurance", "no document check is implemented"),
+    ("Certifications (e.g. ISO)", "no document check is implemented"),
+    ("Financial standing", "no credit check is implemented"),
+    ("Contact identity", "sign-in is a demo login, email ownership is not verified"),
+    ("Rating", "self-declared or demo seed value, not independently verified"),
+    ("Capacity", "self-declared or demo seed value, not independently verified"),
+]
+
+
+@api_router.get("/suppliers/{supplier_id}/trust-card")
+async def trust_card(supplier_id: str, contract_id: str, user: User = Depends(current_user)):
+    """Only checks that actually ran appear as passed/failed (with the time they ran).
+    Everything else is listed as 'unverified'. No badges are granted by default."""
+    contract = await _get_owned_contract(contract_id, user)
+    if user.role == "supplier" and user.user_id != supplier_id:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    prof = await db.supplier_profiles.find_one({"user_id": supplier_id}, {"_id": 0})
+    if not prof:
+        raise HTTPException(status_code=404, detail="Supplier not found")
+    ran = datetime.now(timezone.utc).isoformat()
+    checks = []
+    ok, dist, note = in_reach(contract, prof)
+    checks.append({"check": "Inside the request's reach", "status": "passed" if ok else "failed", "detail": note, "ran_at": ran})
+    cat, cat_name = category_score(contract, prof)
+    checks.append({"check": "Offers the requested category", "status": "passed" if cat > 0 else "failed",
+                   "detail": cat_name or "no matching category in offers", "ran_at": ran})
+    bid = await db.bids.find_one({"contract_id": contract_id, "supplier_id": supplier_id}, {"_id": 0})
+    if bid and sealed.is_revealed(contract) and bid.get("revealed"):
+        match = sealed.fingerprint_of_doc(bid) == bid["fingerprint"]
+        checks.append({"check": "Bid matches its published fingerprint", "status": "passed" if match else "failed",
+                       "detail": "recomputed from the revealed fields", "ran_at": ran})
+    elif bid:
+        checks.append({"check": "Bid matches its published fingerprint", "status": "unverified",
+                       "detail": "can only be checked after the request closes", "ran_at": None})
+    chain = await sealed.verify_chain(db, contract_id)
+    checks.append({"check": "Request event chain intact", "status": "passed" if chain["intact"] else "failed",
+                   "detail": f"{chain['length']} events", "ran_at": chain["ran_at"]})
+    awards = await db.awards.count_documents({"supplier_id": supplier_id})
+    checks.append({"check": "Awards recorded on Operon", "status": "info", "detail": f"{awards} (counted from Operon records)", "ran_at": ran})
+    for name, why in UNVERIFIED_CHECKS:
+        checks.append({"check": name, "status": "unverified", "detail": why, "ran_at": None})
+    return {"supplier_id": supplier_id, "seeded_demo_supplier": bool(prof.get("seeded")), "checks": checks}
+
+
+# ---------------------------------------------------------------- AI suggestions (firewalled)
+async def _firewalled_ai(contract: dict, system: str, prompt: str) -> dict:
+    bids = await db.bids.find({"contract_id": contract["contract_id"]}, {"_id": 0}).to_list(1000)
+    try:
+        ai_firewall.assert_clean([system, prompt], ai_firewall.forbidden_values(contract, bids))
+    except ai_firewall.FirewallViolation as e:
+        logger.error(f"AI firewall blocked a prompt: {e}")
+        return {"ai_text": None, "ai_withheld_by_firewall": True}
+    return {"ai_text": await llm_text(system, prompt), "ai_withheld_by_firewall": False}
+
+
+@api_router.get("/ai/buyer-price-suggestion/{contract_id}")
+async def buyer_price_suggestion(contract_id: str, user: User = Depends(current_user)):
+    """Uses ONLY the request spec, public market ranges and past awards on OTHER requests.
+    It never receives sealed bids or the buyer's private target price."""
+    contract = await _get_owned_contract(contract_id, user)
+    if contract["buyer_id"] != user.user_id:
+        raise HTTPException(status_code=403, detail="Only the buyer can use this")
+    req = ai_firewall.public_request(contract)
+    market = market_range(contract.get("category"), contract["type"])
+    awards = []
+    q = {"type": contract["type"], "contract_id": {"$ne": contract_id}}
+    if contract.get("category"):
+        q["category"] = contract["category"]
+    for a in await db.awards.find(q, {"_id": 0}).sort("created_at", -1).to_list(20):
+        awards.append({"quantity_or_hours": a["quantity_or_hours"], "total_usd": a["amount_cents"] / 100,
+                       "unit_usd": round(a["amount_cents"] / 100 / a["quantity_or_hours"], 4)})
+    qty = contract["quantity_or_hours"]
+    suggestion = None
+    if len(awards) >= 3:
+        units = sorted(a["unit_usd"] for a in awards)
+        suggestion = {"basis": "median of past awards", "unit_usd": units[len(units) // 2]}
+    elif market:
+        suggestion = {"basis": "midpoint of public market range", "unit_usd": round((market["low"] + market["high"]) / 2, 4)}
+    if suggestion:
+        suggestion["total_usd"] = round(suggestion["unit_usd"] * qty, 2)
+    if market:
+        market = {**market, "total_low_usd": round(market["low"] * qty, 2), "total_high_usd": round(market["high"] * qty, 2)}
+    system, prompt = ai_firewall.buyer_price_prompt(req, market or {}, awards)
+    ai = await _firewalled_ai(contract, system, prompt)
+    return {"suggestion": suggestion, "market": market, "past_awards_used": len(awards),
+            "inputs_used": {"request": req, "market": market, "past_awards": awards}, **ai,
+            "note": "Does not use your target price or any bid."}
+
+
+@api_router.get("/ai/supplier-bid-suggestion/{contract_id}")
+async def supplier_bid_suggestion(contract_id: str, user: User = Depends(current_user)):
+    """Uses ONLY the request spec, this supplier's own costs and the public range.
+    It never receives sealed bids (including this supplier's own) or the buyer's private target price."""
+    if user.role != "supplier":
+        raise HTTPException(status_code=403, detail="Suppliers only")
+    contract = await _get_owned_contract(contract_id, user)
+    prof = await db.supplier_profiles.find_one({"user_id": user.user_id}, {"_id": 0})
+    if not prof:
+        raise HTTPException(status_code=404, detail="Create a supplier profile first")
+    req = ai_firewall.public_request(contract)
+    costs = prof.get("costs") or {}
+    rng = market_range(contract.get("category"), contract["type"])
+    qty = contract["quantity_or_hours"]
+    computed = {}
+    if costs.get("unit_cost") is not None:
+        margin = costs.get("margin_pct") or 0
+        computed = {"cost_total_usd": round(costs["unit_cost"] * qty, 2),
+                    "cost_plus_total_usd": round(costs["unit_cost"] * qty * (1 + margin / 100), 2)}
+        if rng:
+            unit = computed["cost_plus_total_usd"] / qty
+            computed["vs_public_range"] = "below" if unit < rng["low"] else ("above" if unit > rng["high"] else "within")
+    if rng:
+        rng = {**rng, "total_low_usd": round(rng["low"] * qty, 2), "total_high_usd": round(rng["high"] * qty, 2)}
+    system, prompt = ai_firewall.supplier_bid_prompt(req, costs, rng or {}, computed)
+    ai = await _firewalled_ai(contract, system, prompt)
+    return {"suggestion_total_usd": computed.get("cost_plus_total_usd"), "computed": computed, "public_range": rng,
+            "inputs_used": {"request": req, "own_costs": costs, "public_range": rng}, **ai,
+            "note": ("Set your unit cost and margin in your profile to get a cost-plus figure." if not computed
+                     else "Based on your own costs and the public range only.")}
+
+
+# ---------------------------------------------------------------- award, contract record, invoice
+async def _invoice_for_award(award: dict) -> dict:
+    if not stripe.api_key:
+        return {"status": "not_created", "error": "Stripe is not configured"}
+    buyer = await db.users.find_one({"user_id": award["buyer_id"]}, {"_id": 0})
+    try:
+        customer_id = buyer.get("stripe_customer_id") or await asyncio.to_thread(billing.create_customer, buyer)
+        await db.users.update_one({"user_id": buyer["user_id"]}, {"$set": {"stripe_customer_id": customer_id}})
+        return await asyncio.to_thread(billing.create_award_invoice, customer_id, award)
+    except Exception as e:
+        logger.error(f"Award invoice failed: {e}")
+        return {"status": "not_created", "error": str(e)[:300]}
+
+
+def _award_out(a: dict, user: User) -> dict:
+    out = dict(a)
+    if user.user_id != a["buyer_id"] and user.role != "admin":
+        out.pop("po_number", None)
+        out.pop("tax_id", None)
+        out.pop("invoice", None)
+    return out
+
+
+@api_router.post("/contracts/{contract_id}/award")
+async def award_contract(contract_id: str, body: AwardCreate, user: User = Depends(current_user)):
+    contract = await _get_owned_contract(contract_id, user)
+    if contract["buyer_id"] != user.user_id:
+        raise HTTPException(status_code=403, detail="Only the buyer can award")
+    if not sealed.is_revealed(contract):
+        raise HTTPException(status_code=409, detail="Bids are sealed until the request closes. Close it first.")
+    if contract.get("award_id"):
+        raise HTTPException(status_code=409, detail="Already awarded")
+    bid = await db.bids.find_one({"bid_id": body.bid_id, "contract_id": contract_id}, {"_id": 0})
+    if not bid:
+        raise HTTPException(status_code=404, detail="Bid not found on this request")
+    award = {
+        "award_id": f"award_{uuid.uuid4().hex[:12]}", "contract_id": contract_id, "bid_id": bid["bid_id"],
+        "buyer_id": contract["buyer_id"], "buyer_name": contract["buyer_name"],
+        "supplier_id": bid["supplier_id"], "supplier_name": bid["supplier_name"],
+        "simulated_supplier": bool(bid.get("simulated")),
+        "amount_cents": bid["amount_cents"], "fee_cents": sealed.award_fee_cents(bid["amount_cents"]),
+        "fee_rule": "1% of the award, capped at $500", "terms": "net_30",
+        "po_number": body.po_number.strip(), "tax_id": body.tax_id.strip(),
+        "type": contract["type"], "category": contract.get("category"),
+        "quantity_or_hours": contract["quantity_or_hours"], "product": contract["product"],
+        "created_at": datetime.now(timezone.utc).isoformat(), "invoice": {"status": "pending"},
+    }
+    try:
+        await db.awards.insert_one(dict(award))
+    except DuplicateKeyError:
+        raise HTTPException(status_code=409, detail="Already awarded")
+    await db.contracts.update_one({"contract_id": contract_id}, {"$set": {
+        "status": "completed", "award_id": award["award_id"], "selected_bid_id": bid["bid_id"],
+        "selected_vendor": bid["supplier_name"], "final_amount": bid["amount_cents"] / 100}})
+    await db.bids.update_one({"bid_id": bid["bid_id"]}, {"$set": {"status": "awarded"}})
+    await db.bids.update_many({"contract_id": contract_id, "bid_id": {"$ne": bid["bid_id"]}}, {"$set": {"status": "not_selected"}})
+    await sealed.append_event(db, contract_id, "award", {
+        "award_id": award["award_id"], "bid_id": bid["bid_id"], "supplier_id": bid["supplier_id"],
+        "amount_cents": bid["amount_cents"], "fee_cents": award["fee_cents"]})
+    now = datetime.now(timezone.utc).isoformat()
+    for b in await db.bids.find({"contract_id": contract_id}, {"_id": 0}).to_list(1000):
+        won = b["bid_id"] == bid["bid_id"]
+        await db.inbox.insert_one({
+            "inbox_id": f"inbox_{uuid.uuid4().hex[:12]}", "user_id": b["supplier_id"], "contract_id": contract_id,
+            "type": "bid_won" if won else "bid_lost", "read": False, "created_at": now,
+            "message": (f"You won '{contract['product']}'." if won else
+                        f"Your bid on '{contract['product']}' was not selected.")})
+    award["invoice"] = await _invoice_for_award(award)
+    await db.awards.update_one({"award_id": award["award_id"]}, {"$set": {"invoice": award["invoice"]}})
+    await log_activity("contract_completed", user.user_id, {"contract_id": contract_id, "vendor_name": bid["supplier_name"]})
+    return _award_out(award, user)
+
+
+@api_router.get("/contracts/{contract_id}/award")
+async def get_award(contract_id: str, user: User = Depends(current_user)):
+    contract = await _get_owned_contract(contract_id, user)
+    a = await db.awards.find_one({"contract_id": contract_id}, {"_id": 0})
+    if not a:
+        raise HTTPException(status_code=404, detail="Not awarded yet")
+    return _award_out(a, user)
+
+
+@api_router.post("/awards/{award_id}/invoice")
+async def retry_award_invoice(award_id: str, user: User = Depends(current_user)):
+    a = await db.awards.find_one({"award_id": award_id}, {"_id": 0})
+    if not a or a["buyer_id"] != user.user_id:
+        raise HTTPException(status_code=404, detail="Award not found")
+    if (a.get("invoice") or {}).get("status") == "created":
+        return a["invoice"]
+    inv = await _invoice_for_award(a)
+    await db.awards.update_one({"award_id": award_id}, {"$set": {"invoice": inv}})
+    return inv
+
+
+# ---------------------------------------------------------------- in-app notifications
+@api_router.get("/inbox")
+async def get_inbox(user: User = Depends(current_user)):
+    items = await db.inbox.find({"user_id": user.user_id}, {"_id": 0}).sort("created_at", -1).to_list(100)
+    return {"unread": len([i for i in items if not i["read"]]), "items": items}
+
+
+@api_router.post("/inbox/{inbox_id}/read")
+async def mark_read(inbox_id: str, user: User = Depends(current_user)):
+    await db.inbox.update_one({"inbox_id": inbox_id, "user_id": user.user_id}, {"$set": {"read": True}})
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- health
+@api_router.get("/health")
+async def health():
+    mongo_ok = True
+    try:
+        await asyncio.wait_for(db.users.find_one({}, {"_id": 1}), 3)
+    except Exception:
+        mongo_ok = False
+    body = {"status": "ok" if mongo_ok else "degraded", "mongo": mongo_ok,
+            "stripe_configured": bool(stripe.api_key), "anthropic_configured": bool(ANTHROPIC_API_KEY),
+            "version": os.environ.get("APP_VERSION", "dev")}
+    return JSONResponse(body, status_code=200 if mongo_ok else 503)
+
+
 # ---------------------------------------------------------------- notifications
 async def _send_email(to: str, subject: str, html: str):
     if RESEND_API_KEY and RESEND_API_KEY != "re_your_api_key_here":
@@ -894,8 +1303,8 @@ async def notify_new_bid(buyer_id: str, bid_id: str):
         if not buyer or not bid or not contract:
             return
         await _send_email(buyer["email"], f"New bid for {contract['product']}", (
-            f"<h2>New bid</h2><p>{bid['supplier_name']} bid USD {bid['amount']} ({bid['timeline']}) "
-            f"on {contract['product']}.</p>"))
+            f"<h2>New sealed bid</h2><p>A supplier submitted a sealed bid on {contract['product']}. "
+            f"Fingerprint {bid['fingerprint'][:16]}... Amounts are revealed when the request closes.</p>"))
     except Exception as e:
         logger.error(f"Notification failed: {e}")
 
@@ -914,6 +1323,7 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(level
 
 
 _sla_task = None
+_close_task = None
 
 
 async def _sla_loop(interval: int):
@@ -927,13 +1337,34 @@ async def _sla_loop(interval: int):
         await asyncio.sleep(interval)
 
 
+async def _close_loop(interval: int):
+    while True:
+        try:
+            n = await sealed.sweep_closing(db)
+            if n:
+                logger.info(f"Closed and revealed {n} requests")
+        except Exception as e:
+            logger.error(f"Close sweep failed: {e}")
+        await asyncio.sleep(interval)
+
+
+@app.get("/health")
+async def root_health():
+    return await health()
+
+
 @app.on_event("startup")
 async def startup():
     await db.stripe_events.create_index("event_id", unique=True)
     await db.credit_ledger.create_index("event_id", unique=True)
     await db.usage_events.create_index("identifier", unique=True)
     await db.credit_notes.create_index("contract_id", unique=True)
-    global _sla_task
+    await db.chain_events.create_index([("contract_id", 1), ("seq", 1)], unique=True)
+    await db.awards.create_index("contract_id", unique=True)
+    global _sla_task, _close_task
+    close_interval = int(os.environ.get("OPERON_CLOSE_SWEEP_SECONDS", "30"))
+    if close_interval > 0:
+        _close_task = asyncio.create_task(_close_loop(close_interval))
     interval = int(os.environ.get("OPERON_SLA_SWEEP_SECONDS", "3600"))
     if interval > 0:
         _sla_task = asyncio.create_task(_sla_loop(interval))
@@ -945,6 +1376,7 @@ async def startup():
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
-    if _sla_task:
-        _sla_task.cancel()
+    for t in (_sla_task, _close_task):
+        if t:
+            t.cancel()
     client.close()

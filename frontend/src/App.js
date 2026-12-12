@@ -10,6 +10,7 @@ import ContractsPage from './pages/ContractsPage';
 import BidsView from './pages/BidsView';
 import Settings from './pages/Settings';
 import Account from './pages/Account';
+import ChainView from './pages/ChainView';
 import '@/App.css';
 
 function AppRouter() {
@@ -25,6 +26,7 @@ function AppRouter() {
       <Route path='/create-contract' element={<CreateContract />} />
       <Route path='/settings' element={<Settings />} />
       <Route path='/account' element={<Account />} />
+      <Route path='/chain/:contractId' element={<ChainView />} />
     </Routes>
   );
 }

@@ -11,6 +11,8 @@ const SupplierDashboard = () => {
   const [loading, setLoading] = useState(!user);
   const [matches, setMatches] = useState([]);
   const [myBids, setMyBids] = useState([]);
+  const [inbox, setInbox] = useState({ unread: 0, items: [] });
+  const [suggestion, setSuggestion] = useState(null);
   const [hasProfile, setHasProfile] = useState(false);
   const [showProfileForm, setShowProfileForm] = useState(false);
   const [showBidForm, setShowBidForm] = useState(false);
@@ -26,6 +28,8 @@ const SupplierDashboard = () => {
     latitude: '',
     longitude: '',
     capacity: '',
+    unit_cost: '',
+    margin_pct: '',
     company_name: ''
   });
 
@@ -74,6 +78,7 @@ const SupplierDashboard = () => {
         setHasProfile(true);
         loadMatches();
         loadBids();
+        loadInbox();
         loadNotificationPreferences();
       } else {
         setHasProfile(false);
@@ -97,6 +102,23 @@ const SupplierDashboard = () => {
     } catch (error) {
       console.error('Failed to load matches:', error);
     }
+  };
+
+  const loadInbox = async () => {
+    try {
+      const r = await fetch(`${BACKEND_URL}/api/inbox`, { credentials: 'include' });
+      if (r.ok) setInbox(await r.json());
+    } catch (e) { /* ignore */ }
+  };
+
+  const markRead = async (id) => {
+    await fetch(`${BACKEND_URL}/api/inbox/${id}/read`, { method: 'POST', credentials: 'include' });
+    loadInbox();
+  };
+
+  const getSuggestion = async (contractId) => {
+    const r = await fetch(`${BACKEND_URL}/api/ai/supplier-bid-suggestion/${contractId}`, { credentials: 'include' });
+    if (r.ok) setSuggestion(await r.json());
   };
 
   const loadBids = async () => {
@@ -159,7 +181,9 @@ const SupplierDashboard = () => {
           latitude: parseFloat(profileData.latitude),
           longitude: parseFloat(profileData.longitude),
           capacity: parseInt(profileData.capacity),
-          company_name: profileData.company_name
+          company_name: profileData.company_name,
+          unit_cost: profileData.unit_cost ? parseFloat(profileData.unit_cost) : null,
+          margin_pct: profileData.margin_pct ? parseFloat(profileData.margin_pct) : null
         })
       });
 
@@ -192,6 +216,7 @@ const SupplierDashboard = () => {
         setShowBidForm(false);
         setBidData({ amount: '', timeline: '', notes: '' });
         setSelectedMatch(null);
+        setSuggestion(null);
         loadBids();
       }
     } catch (error) {
@@ -320,6 +345,16 @@ const SupplierDashboard = () => {
                     onChange={(e) => setProfileData({ ...profileData, capacity: e.target.value })}
                   />
                 </div>
+                <div>
+                  <label>Your unit cost, USD per unit or hour (private, optional)</label>
+                  <input data-testid="profile-unit-cost-input" type="number" step="any" min="0" value={profileData.unit_cost}
+                    onChange={(e) => setProfileData({ ...profileData, unit_cost: e.target.value })} />
+                </div>
+                <div>
+                  <label>Target margin % (private, optional)</label>
+                  <input data-testid="profile-margin-input" type="number" step="any" min="0" value={profileData.margin_pct}
+                    onChange={(e) => setProfileData({ ...profileData, margin_pct: e.target.value })} />
+                </div>
               </div>
               <button
                 data-testid="submit-profile-button"
@@ -355,6 +390,24 @@ const SupplierDashboard = () => {
                 <div className="text-3xl font-bold text-[#0A0A0A] mono">
                   {matches.filter(m => m.status === 'pending').length}
                 </div>
+              </div>
+            </div>
+
+            {/* Inbox */}
+            <div className="bg-white border border-[#E4E4E7] rounded-sm mb-8" data-testid="inbox-panel">
+              <div className="p-6 border-b border-[#E4E4E7]">
+                <h2 className="text-xl font-semibold" style={{ fontFamily: 'Cabinet Grotesk, sans-serif' }}>
+                  Inbox ({inbox.unread} unread)
+                </h2>
+              </div>
+              <div className="p-6 space-y-2 text-sm">
+                {inbox.items.length === 0 && <div style={{ color: 'var(--muted)' }}>No notifications.</div>}
+                {inbox.items.map((n) => (
+                  <div key={n.inbox_id} style={{ fontWeight: n.read ? 400 : 600 }}>
+                    {n.message || n.title}
+                    {!n.read && <button className="underline ml-3 text-xs" onClick={() => markRead(n.inbox_id)}>mark read</button>}
+                  </div>
+                ))}
               </div>
             </div>
 
@@ -417,6 +470,19 @@ const SupplierDashboard = () => {
                   <h2 className="text-2xl font-semibold mb-6" style={{ fontFamily: 'Cabinet Grotesk, sans-serif' }}>
                     Submit Bid for Contract
                   </h2>
+                  <p className="text-sm mb-3" style={{ color: 'var(--muted)' }}>
+                    Your bid is sealed: only a SHA-256 fingerprint is published until the request closes. Nobody, including the buyer, can see the amount before then.
+                  </p>
+                  <button type="button" data-testid="ai-bid-suggestion-button" className="text-sm underline mb-3"
+                    onClick={() => getSuggestion(selectedMatch.contract_id)}>AI bid suggestion (your costs and public ranges only)</button>
+                  {suggestion && (
+                    <div className="text-sm mb-3 p-3 border border-[#E4E4E7]" data-testid="ai-bid-suggestion-result">
+                      {suggestion.suggestion_total_usd != null && <div>Cost-plus total: ${suggestion.suggestion_total_usd.toLocaleString()}</div>}
+                      {suggestion.public_range && <div>Public range: ${suggestion.public_range.total_low_usd?.toLocaleString()} to ${suggestion.public_range.total_high_usd?.toLocaleString()}</div>}
+                      {suggestion.ai_text && <div className="mt-1">{suggestion.ai_text}</div>}
+                      <div className="text-xs mt-1">{suggestion.note}</div>
+                    </div>
+                  )}
                   <form onSubmit={handleSubmitBid} className="space-y-4">
                     <div className="grid grid-cols-2 gap-4">
                       <div>
@@ -490,9 +556,9 @@ const SupplierDashboard = () => {
                   <thead>
                     <tr>
                       <th>Contract ID</th>
+                      <th>Fingerprint (SHA-256)</th>
                       <th className="number">Amount</th>
                       <th>Timeline</th>
-                      <th>Notes</th>
                       <th>Status</th>
                     </tr>
                   </thead>
@@ -500,9 +566,9 @@ const SupplierDashboard = () => {
                     {myBids.map((bid) => (
                       <tr key={bid.bid_id} data-testid={`mybid-row-${bid.bid_id}`}>
                         <td className="mono text-xs">{bid.contract_id}</td>
-                        <td className="number mono">${bid.amount.toLocaleString()}</td>
-                        <td>{bid.timeline}</td>
-                        <td className="text-sm">{bid.notes}</td>
+                        <td className="mono text-xs" title={bid.fingerprint}>{bid.fingerprint ? `${bid.fingerprint.slice(0, 16)}...` : ''}</td>
+                        <td className="number mono">{bid.sealed || bid.amount == null ? 'sealed' : `$${Number(bid.amount).toLocaleString()}`}</td>
+                        <td>{bid.sealed ? 'sealed' : bid.timeline}</td>
                         <td>
                           <span className={`badge badge-${bid.status}`}>{bid.status}</span>
                         </td>

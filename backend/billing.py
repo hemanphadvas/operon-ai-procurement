@@ -219,6 +219,29 @@ async def usage_counts(db, buyer_id: str) -> dict:
     return out
 
 
+# ------------------------------------------------------------------ award fee invoice
+def create_award_invoice(customer_id: str, award: dict) -> dict:
+    """Net-30 invoice for the award fee, with PO number and tax ID as custom fields. Finalized, not auto-sent."""
+    aid = award["award_id"]
+    inv = stripe.Invoice.create(
+        customer=customer_id, collection_method="send_invoice", days_until_due=30, auto_advance=False,
+        pending_invoice_items_behavior="exclude", currency="usd",
+        description=f"OPERON award fee for request {award['contract_id']}",
+        custom_fields=[{"name": "PO number", "value": award["po_number"][:140]},
+                       {"name": "Tax ID", "value": award["tax_id"][:140]},
+                       {"name": "Payment terms", "value": "Net 30"}],
+        metadata={"operon_award_id": aid, "operon_contract_id": award["contract_id"]},
+        idempotency_key=f"operon_inv_{aid}")
+    stripe.InvoiceItem.create(
+        customer=customer_id, invoice=inv.id, amount=award["fee_cents"], currency="usd",
+        description=f"OPERON_award_fee: 1% of ${award['amount_cents'] / 100:,.2f}, capped at $500",
+        metadata={"operon_award_id": aid}, idempotency_key=f"operon_invitem_{aid}")
+    fin = stripe.Invoice.finalize_invoice(inv.id, auto_advance=False)
+    return {"status": "created", "invoice_id": fin.id, "invoice_status": fin.status,
+            "hosted_invoice_url": getattr(fin, "hosted_invoice_url", None), "due_date": getattr(fin, "due_date", None),
+            "amount_due_cents": getattr(fin, "amount_due", None)}
+
+
 # ------------------------------------------------------------------ SLA credit note
 def create_credit_note(customer_id: str, subscription_id: str, contract_id: str, cents: int) -> str:
     """Credit the request posting fee against the newest paid/open invoice that can absorb it."""

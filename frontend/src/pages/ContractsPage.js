@@ -127,7 +127,7 @@ const ContractsPage = () => {
                 </div>
                 <div className="flex justify-between">
                   <span>Target price:</span>
-                  <span className="font-medium mono" style={{ color: 'var(--text)' }}>${contract.target_price.toLocaleString('en-US')}</span>
+                  <span className="font-medium mono" style={{ color: 'var(--text)' }}>{contract.target_price != null ? `$${contract.target_price.toLocaleString('en-US')}` : 'private'}</span>
                 </div>
                 <div className="flex justify-between">
                   <span>Location:</span>

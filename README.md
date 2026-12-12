@@ -14,6 +14,43 @@ Request fields: `type` (goods or service), `scope` (specs or scope of work), `qu
 
 Seed data: 15 suppliers (UK, US, Germany, France, Netherlands, China, Singapore, Japan, South Korea), goods and services, inserted at startup. Ratings and capacities are made-up demo values.
 
+## Sealed bids, award, audit log
+
+**Sealed bids.** A bid is stored with a random salt. The public fingerprint is `sha256` of the compact JSON array `["operon-bid-v1", contract_id, supplier_id, amount_in_cents, timeline, notes, salt]` (UTF-8). Until the request's `close_at`, no API response, buyer or supplier included, contains the amount, timeline, notes or salt. At close the server marks bids revealed and exposes them. The **Verify** button on the bids page recomputes every hash in the browser (WebCrypto) and compares it with the fingerprint published before close; `GET /api/contracts/{id}/verify-bids` does the same server-side. Bids after close are rejected (409). Requests close lazily on read and via a sweep (`OPERON_CLOSE_SWEEP_SECONDS`, default 30). The buyer also has a "Close now (demo)" button.
+
+Limit: the server stores the salt and amount until reveal, so whoever runs the database can read them. Sealing protects bidders from the buyer, other suppliers and the API, not from the operator.
+
+**AI firewall.** `backend/ai_firewall.py` builds prompts from whitelisted fields only. The buyer price suggestion gets the public request spec, a public market range and past awards on *other* requests. The supplier bid suggestion gets the public request spec, that supplier's own cost and margin, and the public range. Before every call a runtime guard checks the prompt against the buyer's target price, all sealed amounts, salts, fingerprints and notes, and refuses to call the model on a hit. `tests/test_sealed.py` captures the prompts and fails if any of those values appear. Market ranges are demo values in `backend/seed.py`, not real market data.
+
+**Award.** After reveal the buyer picks a winner and enters a PO number and tax ID (both required). This creates a contract record, notifies losing suppliers in their in-app inbox, and creates a Stripe invoice for the award fee: 1% of the awarded amount, capped at $500, net 30, PO number and tax ID as invoice custom fields. The invoice is finalized, not emailed. If Stripe fails the award still stands and the invoice can be retried (`POST /api/awards/{id}/invoice`). Awards to a "Simulated supplier" bid are allowed and labelled, so the demo can run end to end.
+
+**Audit log.** Every request event (request, bid, close, reveal, award) is appended to a per-request hash chain: each hash covers the previous hash. `/chain/{contract_id}` (no login) recomputes the whole chain and shows whether it is intact, plus the head hash. It also cross-checks bid fingerprints in the chain against the stored bids. Limit: this detects edits and deletions by anyone who does not rebuild the chain. The operator could recompute it, so copy the head hash somewhere you control to catch that. There is no external anchoring.
+
+**Trust card.** Only checks that really ran are shown, with run time: inside reach, offers the category, bid matches fingerprint (after reveal), chain intact. Awards recorded on Operon is a count, not a badge. Licences, insurance, sanctions screening, company registration and similar are listed as "unverified". Ratings are self-declared or demo values and labelled so.
+
+## Deploy
+
+Health: `GET /api/health` (also `/health`) returns 200 with `status`, Mongo reachability and whether Stripe/Anthropic are configured (never the keys); 503 if Mongo is unreachable.
+
+Start command (also in `Procfile`):
+
+```bash
+cd backend && uvicorn server:app --host 0.0.0.0 --port ${PORT:-8001}
+```
+
+Set the env vars above plus `COOKIE_SECURE=true` behind HTTPS, and build the frontend with `REACT_APP_BACKEND_URL=<backend url>`. Demo login has no passwords, so do not expose this as a real service.
+
+## Demo script (about 5 minutes)
+
+Scripted version: `python scripts/demo_e2e.py http://localhost:8001` (checks each step and exits non-zero on failure).
+
+1. Sign in as a supplier ("Demo Steel", offers Steel & Metals, Sheffield 53.38 / -1.47, unit cost 60, margin 15). Open a second browser profile and do the same as a second supplier.
+2. Sign in as a buyer. Create a request: goods, Steel & Metals, 500 units, target price 40000, Manchester, radius 200 km, close in 1 hour. Open it: the matched suppliers appear.
+3. Back as each supplier, bid (try "AI bid suggestion" first). The bid shows only a fingerprint. As the buyer, confirm the bids page shows fingerprints, no amounts.
+4. As the buyer press **Simulated supplier** once, then **Close now and reveal (demo)**. Amounts appear. Press **Verify**: every row says "hash matches". A bid submitted now is rejected.
+5. Pick a winner, enter a PO number and tax ID, press **Award**. The contract record shows the fee (1%, cap $500, net 30) and the Stripe invoice id (needs a Stripe test key, otherwise "not created" with a retry button). The losing supplier's inbox shows the notice.
+6. Open "the tamper-evident event log": chain intact, events request, bid, close, reveal, award.
+
 ## Setup
 
 Requirements: Python 3.11+, Node 18+, MongoDB, and for payments a Stripe account in test mode plus the Stripe CLI.
@@ -29,7 +66,7 @@ uvicorn server:app --port 8001 --reload
 cd frontend && yarn install && yarn start   # http://localhost:3000
 ```
 
-Environment variables (all in `backend/.env`, none are committed): `MONGO_URL`, `DB_NAME`, `ANTHROPIC_API_KEY`, `STRIPE_SECRET_KEY` (must be `sk_test_...`, live keys are refused), `STRIPE_WEBHOOK_SECRET`, `FRONTEND_URL`, optional `RESEND_API_KEY`.
+Environment variables (all in `backend/.env`, none are committed; `OPERON_CLOSE_SWEEP_SECONDS` and `APP_VERSION` optional): `MONGO_URL`, `DB_NAME`, `ANTHROPIC_API_KEY`, `STRIPE_SECRET_KEY` (must be `sk_test_...`, live keys are refused), `STRIPE_WEBHOOK_SECRET`, `FRONTEND_URL`, optional `RESEND_API_KEY`.
 
 ### Sign-in
 
@@ -97,9 +134,14 @@ STRIPE_MOCK_URL=http://localhost:12111 pytest
 
 Before the event (existing prototype, from the earlier Emergent-generated version): React shell and shadcn components, dashboards (buyer, supplier, admin), contracts/bids/matches API, Leaflet maps, notification preferences, Resend email hooks.
 
-During the event (this change): removal of Emergent (auth, LLM library, tracking script, badge, build plugin); demo login; Anthropic SDK; goods/service request model with reach and coordinates; supplier offers and coordinates; haversine reach filter and scoring; 15 global USD seed suppliers; removal of random "External Supplier" generator, random "Verified" labels and hard-coded auto-bids; labelled simulation; Stripe subscription, webhook, credits and dashboard card; backend tests; env example; this README.
+During the event (this change): removal of Emergent (auth, LLM library, tracking script, badge, build plugin); demo login; Anthropic SDK; goods/service request model with reach and coordinates; supplier offers and coordinates; haversine reach filter and scoring; 15 global USD seed suppliers; removal of random "External Supplier" generator, random "Verified" labels and hard-coded auto-bids; labelled simulation; Stripe subscription, webhook, credits and dashboard card; backend tests; env example; this README. Turn 3 additions: sealed bids with fingerprints and verify, AI firewall with prompt tests, award/contract record/in-app notices/Stripe award invoice, hash-chained event log and screen, trust card, health endpoint, Procfile, demo script.
 
 ## Known gaps
+
+- Sealed bids and the event chain are not protected from the server operator (see above). Operon holds salts and can rebuild the chain.
+- Award invoice, credit notes, meters, credit grants and the live webhook have only been checked against stripe-mock request shapes, not real Stripe.
+- Market ranges are made-up demo values.
+- The frontend was compiled but not driven in a browser in this environment.
 
 - Nothing has been run against real Stripe (Checkout with 4242, Stripe CLI webhook forwarding, meters, credit grants, invoice preview, credit notes). See the pull request for exactly what was and was not tested.
 - Demo login has no authentication.

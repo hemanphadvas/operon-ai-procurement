@@ -21,7 +21,7 @@ const CreateContract = () => {
   const [f, setF] = useState({
     product: '', type: 'goods', category: '', scope: '', quantity_or_hours: '', target_price: '',
     timeline: '', cityIdx: '', latitude: '', longitude: '', city: '', region: '', country: '',
-    reachType: 'radius', radius_km: '500', countries: ''
+    reachType: 'radius', radius_km: '500', countries: '', closeHours: '168'
   });
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
 
@@ -55,6 +55,7 @@ const CreateContract = () => {
           product: f.product, type: f.type, category: f.category || null, scope: f.scope,
           quantity_or_hours: parseFloat(f.quantity_or_hours), target_price: parseFloat(f.target_price),
           timeline: f.timeline, location: [f.city, f.country].filter(Boolean).join(', '),
+          close_at: new Date(Date.now() + parseFloat(f.closeHours) * 3600 * 1000).toISOString(),
           reach, buyer_latitude: parseFloat(f.latitude), buyer_longitude: parseFloat(f.longitude),
           buyer_city: f.city || null, buyer_region: f.region || null, buyer_country: f.country || null
         })
