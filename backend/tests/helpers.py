@@ -11,8 +11,7 @@ STEEL_PROFILE = {"offers": {"goods_categories": ["Steel & Metals"], "service_cat
                  "capacity": 5000, "unit_cost": 60, "margin_pct": 15}
 
 
-def run(coro):
-    return asyncio.new_event_loop().run_until_complete(coro)
+from conftest import run  # noqa: E402,F401  (runs on the app's own event loop)
 
 
 def as_user(client, name, email, role):

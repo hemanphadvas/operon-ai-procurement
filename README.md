@@ -166,6 +166,32 @@ stripe-mock -http-port 12111 &
 STRIPE_MOCK_URL=http://localhost:12111 pytest
 ```
 
+## Running the tests against a real MongoDB
+
+```bash
+docker run -d -p 127.0.0.1:27017:27017 mongo:7
+cd backend && OPERON_TEST_MONGO_URL=mongodb://127.0.0.1:27017 pytest     # one fresh database per test, dropped afterwards
+```
+
+Without `OPERON_TEST_MONGO_URL` the suite uses an in-memory Mongo. Both modes are expected to pass.
+
+## Live Stripe check (test mode, needs your keys)
+
+Put `STRIPE_SECRET_KEY=sk_test_...` in `backend/.env` (never commit it). Then:
+
+```bash
+stripe listen --forward-to localhost:8001/api/billing/webhook      # prints whsec_..., put it in STRIPE_WEBHOOK_SECRET
+cd backend && uvicorn server:app --port 8001
+```
+
+Sign in as a buyer, press Subscribe, pay with 4242 4242 4242 4242, then check in order: webhook delivered (`stripe listen` shows 200), credit grant exists and is scoped to the two metered prices, post a request (meter event), receive a valid quote (meter event), dashboard invoice preview shows usage and credits, award (invoice finalises), "Issue credit note" on a request with fewer than 3 valid quotes. Stripe Checkout needs the host `checkout.stripe.com` (and Stripe's JS hosts) reachable from the browser.
+
+## Deployment checklist
+
+Start command (`Procfile`): `cd backend && uvicorn server:app --host 0.0.0.0 --port ${PORT:-8001}`. One process: background sweeps (close, SLA) run inside it and are idempotent. Health: `GET /api/health` returns 200, or 503 if Mongo is unreachable.
+
+Environment variables the host needs: `MONGO_URL`, `DB_NAME`, `OPERON_SEALED_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `FRONTEND_URL`, `CORS_ORIGINS`, `BACKEND_PUBLIC_URL`, `COOKIE_SECURE` (set `true` on HTTPS), `RESEND_API_KEY`, `SENDER_EMAIL`, `OPERON_EMAIL_ALLOWLIST`, `ANTHROPIC_API_KEY`. Optional: `ANTHROPIC_MODEL`, `OPERON_REQUEST_PRICE_CENTS`, `OPERON_QUOTE_PRICE_CENTS`, `OPERON_CREDIT_VALUE_CENTS`, `OPERON_CLOSE_SWEEP_SECONDS`, `OPERON_SLA_SWEEP_SECONDS`, `APP_VERSION`, `OPERON_DEMO_MODE` (leave unset in production). Frontend build-time: `REACT_APP_BACKEND_URL`. Register the Stripe webhook endpoint at `<backend>/api/billing/webhook` for `checkout.session.completed`, `customer.subscription.updated` and `customer.subscription.deleted`.
+
 ## Built before the event vs during
 
 Before the event (existing prototype, from the earlier Emergent-generated version): React shell and shadcn components, dashboards (buyer, supplier, admin), contracts/bids/matches API, Leaflet maps, notification preferences, Resend email hooks.

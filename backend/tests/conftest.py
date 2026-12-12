@@ -11,22 +11,67 @@ os.environ.pop("RESEND_API_KEY", None)
 os.environ.pop("OPERON_EMAIL_ALLOWLIST", None)
 os.environ.pop("OPERON_DEMO_MODE", None)
 
+import asyncio
 import pytest
 from mongomock_motor import AsyncMongoMockClient
 from fastapi.testclient import TestClient
 
 
+PORTAL = None          # the TestClient's event loop; all direct DB access from tests runs there
+
+
+def run(coro):
+    """Await a coroutine/future on the app's own loop (needed for Motor, harmless for mongomock)."""
+    async def _await(x):
+        return await x
+    if PORTAL is not None:
+        return PORTAL.call(_await, coro)
+    return asyncio.new_event_loop().run_until_complete(coro)
+
+
+class LazyMotorDb:
+    """Real MongoDB for the tests: the Motor client is created on first use, inside the app's loop."""
+    def __init__(self, url, name):
+        self._url, self._name, self._db, self._client = url, name, None, None
+
+    def _get(self):
+        if self._db is None:
+            from motor.motor_asyncio import AsyncIOMotorClient
+            self._client = AsyncIOMotorClient(self._url, serverSelectionTimeoutMS=8000)
+            self._db = self._client[self._name]
+        return self._db
+
+    def __getattr__(self, k):
+        return getattr(self._get(), k)
+
+    def __getitem__(self, k):
+        return self._get()[k]
+
+
 @pytest.fixture
 def server_mod():
+    """Set OPERON_TEST_MONGO_URL to run the whole suite against a real MongoDB (one fresh database per test)."""
     import server
-    server.db = AsyncMongoMockClient()["operon_test"]
-    return server
+    url = os.environ.get("OPERON_TEST_MONGO_URL")
+    if url:
+        import uuid
+        name = f"operon_test_{uuid.uuid4().hex[:10]}"
+        server.db = LazyMotorDb(url, name)
+        yield server
+        from pymongo import MongoClient
+        MongoClient(url).drop_database(name)
+    else:
+        server.db = AsyncMongoMockClient()["operon_test"]
+        yield server
 
 
 @pytest.fixture
 def client(server_mod):
+    global PORTAL
     with TestClient(server_mod.app) as c:  # runs startup: indexes + seed
+        PORTAL = c.portal
         yield c
+        PORTAL = None
 
 
 def login(client, name, email, role):

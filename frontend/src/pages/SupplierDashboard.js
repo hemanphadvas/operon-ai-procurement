@@ -13,6 +13,7 @@ const SupplierDashboard = () => {
   const [myBids, setMyBids] = useState([]);
   const [inbox, setInbox] = useState({ unread: 0, items: [] });
   const [suggestion, setSuggestion] = useState(null);
+  const [bidError, setBidError] = useState('');
   const [hasProfile, setHasProfile] = useState(false);
   const [showProfileForm, setShowProfileForm] = useState(false);
   const [showBidForm, setShowBidForm] = useState(false);
@@ -212,7 +213,13 @@ const SupplierDashboard = () => {
         })
       });
 
+      if (!response.ok) {
+        const d = await response.json().catch(() => ({}));
+        setBidError(typeof d.detail === 'string' ? d.detail : 'Bid was not accepted. Check the amount and timeline.');
+        return;
+      }
       if (response.ok) {
+        setBidError('');
         setShowBidForm(false);
         setBidData({ amount: '', timeline: '', notes: '' });
         setSelectedMatch(null);
@@ -263,7 +270,7 @@ const SupplierDashboard = () => {
           <div className="flex items-center gap-3">
             <Package size={32} weight="bold" className="text-[#002FA7]" />
             <h1 className="text-2xl font-bold text-[#002FA7]" style={{ fontFamily: 'Cabinet Grotesk, sans-serif' }}>
-              VendorLink Supplier
+              Operon Supplier
             </h1>
           </div>
           <div className="flex items-center gap-4">
@@ -441,13 +448,17 @@ const SupplierDashboard = () => {
                           <span className={`badge badge-${match.status}`}>{match.status}</span>
                         </td>
                         <td>
-                          <button
-                            data-testid={`submit-bid-button-${match.match_id}`}
-                            onClick={() => startBid(match)}
-                            className="text-[#002FA7] hover:underline text-sm font-medium"
-                          >
-                            Submit Bid
-                          </button>
+                          {myBids.some((b) => b.contract_id === match.contract_id && ['awarded', 'not_selected'].includes(b.status)) ? (
+                            <span className="text-sm text-[#52525B]">Closed</span>
+                          ) : (
+                            <button
+                              data-testid={`submit-bid-button-${match.match_id}`}
+                              onClick={() => startBid(match)}
+                              className="text-[#002FA7] hover:underline text-sm font-medium"
+                            >
+                              Submit Bid
+                            </button>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -483,6 +494,7 @@ const SupplierDashboard = () => {
                       <div className="text-xs mt-1">{suggestion.note}</div>
                     </div>
                   )}
+                  {bidError && <div className="text-sm mb-3" data-testid="bid-error" style={{ color: '#DC2626' }}>{bidError}</div>}
                   <form onSubmit={handleSubmitBid} className="space-y-4">
                     <div className="grid grid-cols-2 gap-4">
                       <div>

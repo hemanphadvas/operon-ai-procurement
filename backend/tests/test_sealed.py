@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import stripe
 
-from conftest import login
+from conftest import login, run
 from test_api import req_body
 from test_metering import supplier_matched_to
 
@@ -16,8 +16,6 @@ AMOUNT = 98765.43       # a sealed bid (sentinel)
 NOTE = "SENTINEL-NOTE-7f3a"
 
 
-def run(coro):
-    return asyncio.new_event_loop().run_until_complete(coro)
 
 
 def make_request(client, **kw):

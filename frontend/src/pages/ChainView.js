@@ -34,7 +34,7 @@ const ChainView = () => {
       </div>
       <p className="text-xs mb-4" style={{ color: 'var(--muted)' }}>
         Each event hash covers the previous hash, so editing or deleting any event breaks every later link.
-        Limit: the server operator holds the database and could rebuild the whole chain. Copy the head hash somewhere you control to detect that.
+        Limit: the server operator holds the database and could rebuild the whole chain. The anchor emails sent at each close are your outside copy of the head hash: compare it with the hash at the same event number here.
       </p>
       <table className="w-full text-sm">
         <thead><tr className="text-left"><th>#</th><th>Event</th><th>Time</th><th>Hash</th></tr></thead>
@@ -42,7 +42,7 @@ const ChainView = () => {
           {(data.events || v.events || []).map((e) => (
             <tr key={e.seq} className="border-t" data-testid={`chain-event-${e.seq}`}>
               <td>{e.seq}</td><td>{e.type}</td><td>{e.ts}</td>
-              <td className="mono text-xs" title={e.hash}>{e.hash.slice(0, 20)}…</td>
+              <td className="mono text-xs" style={{ wordBreak: "break-all" }}>{e.hash}</td>
             </tr>
           ))}
         </tbody>

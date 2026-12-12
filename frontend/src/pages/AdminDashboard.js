@@ -143,7 +143,7 @@ const AdminDashboard = () => {
           <div className="flex items-center gap-3">
             <ShieldCheck size={32} weight="bold" className="text-[#002FA7]" />
             <h1 className="text-2xl font-bold text-[#002FA7]" style={{ fontFamily: 'Cabinet Grotesk, sans-serif' }}>
-              VendorLink Admin
+              Operon Admin
             </h1>
           </div>
           <div className="flex items-center gap-4">

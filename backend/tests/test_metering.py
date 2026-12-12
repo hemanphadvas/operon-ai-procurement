@@ -3,7 +3,7 @@ Stripe network calls are replaced by an in-memory fake; see test_stripe_mock.py 
 from datetime import datetime, timedelta, timezone
 import pytest
 import stripe
-from conftest import login
+from conftest import login, run
 from test_api import req_body, signed, checkout_event
 
 
@@ -47,8 +47,7 @@ def supplier_matched_to(client, server_mod, cid, email="sup@example.com"):
     """A real (non-seed) supplier who is matched to the request, signed in on this client."""
     import asyncio
     d = login(client, "Sup", email, "supplier")["user"]
-    loop = asyncio.new_event_loop()
-    loop.run_until_complete(server_mod.db.matches.insert_one({
+    run(server_mod.db.matches.insert_one({
         "match_id": "m_" + d["user_id"], "contract_id": cid, "supplier_id": d["user_id"],
         "supplier_name": "Sup", "score": 50, "status": "pending", "ai_recommendation": "x",
         "created_at": datetime.now(timezone.utc).isoformat()}))
@@ -75,8 +74,7 @@ def test_meter_is_idempotent(client, server_mod, fake):
     import asyncio, billing
     uid = subscribed_buyer(client)
     cid = post_request(client)
-    loop = asyncio.new_event_loop()
-    assert loop.run_until_complete(billing.meter(server_mod.db, "request", uid, cid)) == "duplicate"
+    assert run(billing.meter(server_mod.db, "request", uid, cid)) == "duplicate"
     assert len(fake.events) == 1
 
 
@@ -144,8 +142,7 @@ def test_summary_reads_credits_and_preview_from_stripe(client, fake, monkeypatch
 
 def _age(server_mod, cid, days):
     import asyncio
-    loop = asyncio.new_event_loop()
-    loop.run_until_complete(server_mod.db.contracts.update_one(
+    run(server_mod.db.contracts.update_one(
         {"contract_id": cid}, {"$set": {"created_at": (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()}}))
 
 
@@ -173,9 +170,8 @@ def test_three_valid_quotes_means_no_credit_note(client, server_mod, fake):
     import asyncio
     subscribed_buyer(client)
     cid = post_request(client)
-    loop = asyncio.new_event_loop()
     for i in range(3):
-        loop.run_until_complete(server_mod.db.bids.insert_one({
+        run(server_mod.db.bids.insert_one({
             "bid_id": f"b{i}", "contract_id": cid, "supplier_id": f"s{i}", "valid": True,
             "created_at": datetime.now(timezone.utc).isoformat()}))
     r = client.post(f"/api/contracts/{cid}/sla-check?demo=true").json()
@@ -186,10 +182,9 @@ def test_two_valid_quotes_is_not_enough_and_simulated_do_not_count(client, serve
     import asyncio
     subscribed_buyer(client)
     cid = post_request(client)
-    loop = asyncio.new_event_loop()
     now = datetime.now(timezone.utc).isoformat()
     for i, valid in enumerate([True, True, False, False]):
-        loop.run_until_complete(server_mod.db.bids.insert_one({
+        run(server_mod.db.bids.insert_one({
             "bid_id": f"b{i}", "contract_id": cid, "supplier_id": f"s{i}", "valid": valid, "created_at": now}))
     r = client.post(f"/api/contracts/{cid}/sla-check?demo=true").json()
     assert r["status"] == "issued" and r["valid_quotes"] == 2
@@ -212,10 +207,9 @@ def test_sweep_only_touches_requests_older_than_7_days(client, server_mod, fake)
     subscribed_buyer(client)
     old, new = post_request(client), post_request(client)
     _age(server_mod, old, 9)
-    loop = asyncio.new_event_loop()
-    assert loop.run_until_complete(billing.sweep_sla(server_mod.db)) == 1
+    assert run(billing.sweep_sla(server_mod.db)) == 1
     assert [n[2] for n in fake.notes] == [old]
-    assert loop.run_until_complete(billing.sweep_sla(server_mod.db)) == 0   # already settled
+    assert run(billing.sweep_sla(server_mod.db)) == 0   # already settled
 
 
 def test_other_buyer_cannot_trigger_sla_check(client, fake):
