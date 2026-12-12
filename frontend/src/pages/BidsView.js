@@ -241,7 +241,7 @@ const BidsView = () => {
 
         {suggestion && (
           <div className="card p-4 text-sm" data-testid="ai-price-result" style={{ color: 'var(--text)' }}>
-            <div className="font-semibold mb-1">AI price suggestion (uses market ranges and past awards only)</div>
+            <div className="font-semibold mb-1">AI price suggestion (uses market ranges and past awards only; market ranges are Sample data)</div>
             {suggestion.suggestion
               ? <div>About {money(suggestion.suggestion.total_usd)} ({suggestion.suggestion.basis}; {suggestion.past_awards_used} past awards used)</div>
               : <div>No market data for this category.</div>}
@@ -265,8 +265,8 @@ const BidsView = () => {
                   <tr key={p.supplier_id} className="border-t" style={{ borderColor: 'var(--border)' }} data-testid={`outreach-row-${i}`}>
                     <td className="py-1"><input type="checkbox" disabled={!p.selectable} checked={!!picked[p.supplier_id]}
                       onChange={(e) => setPicked({ ...picked, [p.supplier_id]: e.target.checked })} data-testid={`outreach-pick-${i}`} /></td>
-                    <td>{p.name}</td><td>{p.location}</td>
-                    <td>{p.has_email ? p.email_masked : 'no email on file'}</td>
+                    <td>{p.name}{p.seeded ? <span className="text-xs ml-1 px-1 rounded" style={{ background: '#FEF3C7', color: '#92400E' }} title="Sample supplier shipped with the app, not a real company">Sample data</span> : null}</td><td>{p.location}</td>
+                    <td>{p.has_email ? p.email_masked : 'no email on file'}{p.demo_inbox ? ' (Simulated demo inbox)' : ''}</td>
                     <td>{p.contact_status ? `contacted: ${p.contact_status}` : (p.opted_out ? 'opted out, will be skipped' : '')}</td>
                   </tr>
                 ))}
@@ -340,7 +340,7 @@ const BidsView = () => {
                     <td className="py-2 mono text-xs" title={b.fingerprint} data-testid={`bid-fingerprint-${i}`}>{b.fingerprint.slice(0, 16)}…{b.fingerprint.slice(-6)}</td>
                     <td>{b.round}</td>
                     <td>{new Date(b.created_at).toLocaleTimeString()}</td>
-                    <td>{b.supplier_name || 'hidden'}{b.simulated ? ' (simulated)' : ''}</td>
+                    <td>{b.supplier_name || 'hidden'}{b.simulated ? <span className="text-xs ml-1 px-1 rounded" style={{ background: '#FEE2E2', color: '#991B1B' }}>Simulated bid</span> : null}{b.supplier_seeded ? <span className="text-xs ml-1 px-1 rounded" style={{ background: '#FEF3C7', color: '#92400E' }} title="Sample supplier shipped with the app, not a real company">Sample data</span> : null}</td>
                     <td className="mono" data-testid={`bid-amount-${i}`}>{b.sealed ? 'sealed' : money(b.amount)}</td>
                     <td>{b.sealed ? 'sealed' : b.timeline}</td>
                     <td>
@@ -393,7 +393,7 @@ const BidsView = () => {
         {award && (
           <div className="card p-5 text-sm space-y-1" data-testid="contract-record" style={{ color: 'var(--text)' }}>
             <h3 className="text-base font-semibold">Contract record</h3>
-            <div>Winner: {award.supplier_name}{award.simulated_supplier ? ' (simulated supplier, demo)' : ''}</div>
+            <div>Winner: {award.supplier_name}{award.simulated_supplier ? ' (Simulated supplier / Sample data)' : ''}</div>
             <div>Awarded amount: {money(award.amount_cents / 100)}</div>
             <div>Award fee: {money(award.fee_cents / 100)} ({award.fee_rule}), terms: Net 30</div>
             {award.po_number && <div>PO number: {award.po_number} | Tax ID: {award.tax_id}</div>}
@@ -438,11 +438,11 @@ const BidsView = () => {
                 <div key={m.match_id} className="card p-5" data-testid={`vendor-card-${index}`}>
                   <div className="flex items-start justify-between mb-2">
                     <div>
-                      <h4 className="text-base font-semibold" style={{ color: 'var(--text)' }}>{m.supplier_name}</h4>
+                      <h4 className="text-base font-semibold" style={{ color: 'var(--text)' }}>{m.supplier_name}{m.seeded ? <span className="text-xs ml-1 px-1 rounded" style={{ background: '#FEF3C7', color: '#92400E' }} title="Sample supplier shipped with the app, not a real company">Sample data</span> : null}</h4>
                       <p className="text-xs" style={{ color: 'var(--muted)' }}>{v.location}</p>
                     </div>
                     <div className="flex items-center gap-1 text-xs" style={{ color: 'var(--muted)' }} title="self-declared or demo value, unverified">
-                      <Star size={14} weight="fill" style={{ color: '#FBBF24' }} /> {v.rating ?? 'n/a'} (unverified)
+                      <Star size={14} weight="fill" style={{ color: '#FBBF24' }} /> {m.seeded ? 'Sample data' : (v.rating ?? 'n/a') + ' (unverified)'}
                     </div>
                   </div>
                   <div className="text-sm mb-2" style={{ color: 'var(--muted)' }}>

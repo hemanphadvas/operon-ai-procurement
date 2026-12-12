@@ -94,4 +94,4 @@ def market_range(category, rtype):
     if not r or r[0] != rtype:
         return None
     return {"category": category, "type": r[0], "unit": r[2 - 1], "low": r[2], "high": r[3],
-            "source": "demo seed values, not real market data"}
+            "source": "Sample data: demo price ranges, not real market prices"}

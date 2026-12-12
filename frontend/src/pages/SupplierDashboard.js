@@ -485,7 +485,7 @@ const SupplierDashboard = () => {
                     Your bid is sealed: only a SHA-256 fingerprint is published until the request closes. Nobody, including the buyer, can see the amount before then.
                   </p>
                   <button type="button" data-testid="ai-bid-suggestion-button" className="text-sm underline mb-3"
-                    onClick={() => getSuggestion(selectedMatch.contract_id)}>AI bid suggestion (your costs and public ranges only)</button>
+                    onClick={() => getSuggestion(selectedMatch.contract_id)}>AI bid suggestion (your costs and public ranges only; ranges are Sample data)</button>
                   {suggestion && (
                     <div className="text-sm mb-3 p-3 border border-[#E4E4E7]" data-testid="ai-bid-suggestion-result">
                       {suggestion.suggestion_total_usd != null && <div>Cost-plus total: ${suggestion.suggestion_total_usd.toLocaleString()}</div>}

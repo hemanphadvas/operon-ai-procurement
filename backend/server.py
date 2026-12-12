@@ -210,6 +210,7 @@ class Bid(BaseModel):
     notes: Optional[str] = None
     salt: Optional[str] = None
     hash_verified: Optional[bool] = None
+    supplier_seeded: Optional[bool] = None   # True = the bidder is a sample supplier
 
 
 class RoundTwoCreate(BaseModel):
@@ -243,6 +244,7 @@ class Match(BaseModel):
     ai_recommendation: str
     status: str
     created_at: str
+    seeded: bool = False          # True = sample supplier shipped with the app, not a real company
 
 
 class NotificationPreference(BaseModel):
@@ -691,6 +693,10 @@ async def get_bids(contract_id: Optional[str] = None, user: User = Depends(curre
                 c = await db.contracts.find_one({"contract_id": b["contract_id"]}, {"_id": 0})
                 cache[b["contract_id"]] = await sealed.ensure_closed(db, c)
             out.append(sealed.bid_view(b, cache[b["contract_id"]], user.user_id, user.role))
+    seeded = await _seeded_ids([o["supplier_id"] for o in out if o.get("supplier_id")])
+    for o in out:
+        if o.get("supplier_id"):
+            o["supplier_seeded"] = o["supplier_id"] in seeded
     return [Bid(**o) for o in out]
 
 
@@ -750,6 +756,11 @@ async def get_supplier_locations(contract_id: str, user: User = Depends(current_
 
 
 # ---------------------------------------------------------------- matches
+async def _seeded_ids(ids: List[str]) -> set:
+    """Which of these suppliers are SAMPLE DATA (seed suppliers), not real companies."""
+    return {p["user_id"] async for p in db.supplier_profiles.find({"user_id": {"$in": list(ids)}, "seeded": True}, {"_id": 0, "user_id": 1})}
+
+
 @api_router.get("/matches", response_model=List[Match])
 async def get_matches(contract_id: Optional[str] = None, user: User = Depends(current_user)):
     if user.role == "supplier":
@@ -761,7 +772,9 @@ async def get_matches(contract_id: Optional[str] = None, user: User = Depends(cu
         q = {"contract_id": {"$in": [c["contract_id"] for c in contracts]}}
     if contract_id:
         q = {"$and": [q, {"contract_id": contract_id}]}
-    return [Match(**m) for m in await db.matches.find(q, {"_id": 0}).to_list(1000)]
+    rows = await db.matches.find(q, {"_id": 0}).to_list(1000)
+    seeded = await _seeded_ids([m["supplier_id"] for m in rows])
+    return [Match(**{**m, "seeded": m["supplier_id"] in seeded}) for m in rows]
 
 
 @api_router.put("/matches/{match_id}", response_model=Match)
@@ -952,6 +965,7 @@ async def get_map_vendors(contract_id: Optional[str] = None, user: User = Depend
                     "latitude": s["latitude"], "longitude": s["longitude"], "location": s.get("location", ""),
                     "status": status, "color": color, "bid_count": bid_count,
                     "company_name": s.get("company_name", ""), "rating": s.get("rating", 0),
+                    "seeded": bool(s.get("seeded")),
                     "offers": s.get("offers")})
     return {"vendors": out}
 
@@ -1323,6 +1337,7 @@ async def outreach_proposal(contract_id: str, user: User = Depends(current_user)
         opted = bool(email) and await outreach.is_opted_out(db, email)
         rows.append({"supplier_id": m["supplier_id"], "name": m["supplier_name"], "score": m["score"],
                      "distance_km": m.get("distance_km"), "location": prof.get("location"),
+                     "seeded": bool(prof.get("seeded")), "demo_inbox": bool(prof.get("contact_is_demo_inbox")),
                      "has_email": bool(email), "email_masked": mailer.mask(email) if email else None,
                      "opted_out": opted, "already_contacted": bool(sent),
                      "contact_status": sent["status"] if sent else None,

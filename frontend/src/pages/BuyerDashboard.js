@@ -379,7 +379,7 @@ const BuyerDashboard = () => {
                         <div style={{ color: '#000' }}>
                           <strong>{vendor.name}</strong><br />
                           {vendor.location}<br />
-                          Rating: {vendor.rating}/5
+                          {vendor.seeded ? 'Sample data supplier' : `Rating: ${vendor.rating}/5`}
                         </div>
                       </Popup>
                     </Marker>
