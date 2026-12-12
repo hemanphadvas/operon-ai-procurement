@@ -67,7 +67,6 @@ class User(BaseModel):
     created_at: str
     plan: str = "free"
     subscription_status: str = "none"
-    credits: int = 0
 
 
 class DemoLogin(BaseModel):
@@ -179,6 +178,7 @@ class Bid(BaseModel):
     notes: str
     status: str
     simulated: bool = False
+    valid: bool = False
     created_at: str
 
 
@@ -266,7 +266,7 @@ async def demo_login(body: DemoLogin, response: Response):
         await db.users.insert_one({
             "user_id": user_id, "email": email, "name": body.name, "picture": None,
             "role": body.role, "company_name": None, "plan": "free",
-            "subscription_status": "none", "credits": 0,
+            "subscription_status": "none",
             "created_at": datetime.now(timezone.utc).isoformat(),
         })
     token = f"session_{uuid.uuid4().hex}"
@@ -418,6 +418,10 @@ async def create_request(contract: ContractCreate, user: User) -> dict:
     await log_activity("contract_created", user.user_id, {
         "contract_id": doc["contract_id"], "product": doc["product"], "target_price": doc["target_price"]})
     await run_matching(doc["contract_id"])
+    try:
+        await billing.meter(db, "request", user.user_id, doc["contract_id"])
+    except Exception as e:  # billing must never block posting a request
+        logger.error(f"Request meter failed: {e}")
     return await db.contracts.find_one({"contract_id": doc["contract_id"]}, {"_id": 0})
 
 
@@ -497,13 +501,25 @@ async def create_bid(bid: BidCreate, user: User = Depends(current_user)):
     contract = await db.contracts.find_one({"contract_id": bid.contract_id}, {"_id": 0})
     if not contract:
         raise HTTPException(status_code=404, detail="Contract not found")
+    # A "valid quote": from a supplier matched to this request, amount > 0 (model-enforced),
+    # first quote from that supplier, request still open, and not simulated.
+    if not await db.matches.find_one({"contract_id": bid.contract_id, "supplier_id": user.user_id}):
+        raise HTTPException(status_code=403, detail="You were not matched to this request")
+    if await db.bids.find_one({"contract_id": bid.contract_id, "supplier_id": user.user_id}):
+        raise HTTPException(status_code=409, detail="You already quoted on this request")
+    if contract["status"] in ("awarded", "completed"):
+        raise HTTPException(status_code=409, detail="Request is closed")
     bid_doc = {
         "bid_id": f"bid_{uuid.uuid4().hex[:12]}", "contract_id": bid.contract_id,
         "supplier_id": user.user_id, "supplier_name": user.name, "amount": bid.amount,
-        "timeline": bid.timeline, "notes": bid.notes, "status": "submitted", "simulated": False,
+        "timeline": bid.timeline, "notes": bid.notes, "status": "submitted", "simulated": False, "valid": True,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.bids.insert_one(dict(bid_doc))
+    try:
+        await billing.meter(db, "quote", contract["buyer_id"], bid_doc["bid_id"])
+    except Exception as e:
+        logger.error(f"Quote meter failed: {e}")
     await log_activity("bid_submitted", user.user_id, {
         "bid_id": bid_doc["bid_id"], "contract_id": bid.contract_id, "amount": bid.amount})
     if contract["status"] in ("matched", "posted"):
@@ -662,7 +678,7 @@ async def simulate_bid_submission(contract_id: str, vendor_index: int = 0, user:
         "supplier_id": match["supplier_id"], "supplier_name": match["supplier_name"],
         "amount": round(contract["target_price"] * (0.9 + 0.04 * vendor_index), 2),
         "timeline": contract["timeline"], "notes": "Simulated supplier bid (demo data, not a real offer)",
-        "status": "submitted", "simulated": True,
+        "status": "submitted", "simulated": True, "valid": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.bids.insert_one(dict(bid_doc))
@@ -781,17 +797,45 @@ async def billing_checkout(user: User = Depends(current_user)):
     try:
         customer_id = doc.get("stripe_customer_id") or await asyncio.to_thread(billing.create_customer, doc)
         await db.users.update_one({"user_id": user.user_id}, {"$set": {"stripe_customer_id": customer_id}})
-        price_id = await asyncio.to_thread(billing.ensure_price)
-        session = await asyncio.to_thread(billing.create_checkout_session, doc, customer_id, price_id, FRONTEND_URL)
+        prices = await asyncio.to_thread(billing.ensure_prices)
+        session = await asyncio.to_thread(billing.create_checkout_session, doc, customer_id, prices, FRONTEND_URL)
     except stripe.StripeError as e:
         logger.error(f"Stripe checkout failed: {e}")
         raise HTTPException(status_code=502, detail="Stripe error creating checkout session")
     return {"url": session.url, "session_id": session.id}
 
 
-@api_router.get("/billing/status")
-async def billing_status(user: User = Depends(current_user)):
-    return {"plan": user.plan, "subscription_status": user.subscription_status, "credits": user.credits}
+@api_router.get("/billing/summary")
+async def billing_summary(user: User = Depends(current_user)):
+    """Plan, usage counts, Stripe credit balance and Stripe invoice preview.
+    Credits and the preview are read live from Stripe; each part fails independently."""
+    doc = await db.users.find_one({"user_id": user.user_id}, {"_id": 0})
+    out = {"plan": user.plan, "subscription_status": user.subscription_status,
+           "unit_prices_cents": {"requests_posted": billing.REQUEST_PRICE_CENTS, "valid_quotes": billing.QUOTE_PRICE_CENTS},
+           "credits": None, "credits_error": None, "invoice_preview": None, "invoice_preview_error": None}
+    customer, sub = doc.get("stripe_customer_id"), doc.get("stripe_subscription_id")
+    if stripe.api_key and customer:
+        await billing.retry_failed(db, user.user_id)
+    out["usage"] = await billing.usage_counts(db, user.user_id)
+    if not (stripe.api_key and customer and sub):
+        return out
+    try:
+        price_ids = await asyncio.to_thread(billing.usage_price_ids)
+        out["credits"] = await asyncio.to_thread(billing.credit_balance, customer, price_ids)
+    except Exception as e:
+        out["credits_error"] = str(e)[:200]
+    try:
+        out["invoice_preview"] = await asyncio.to_thread(billing.invoice_preview, customer, sub)
+    except Exception as e:
+        out["invoice_preview_error"] = str(e)[:200]
+    return out
+
+
+@api_router.post("/contracts/{contract_id}/sla-check")
+async def sla_check(contract_id: str, demo: bool = False, user: User = Depends(current_user)):
+    """Evaluate the 7-day / 3-valid-quotes guarantee. demo=true skips the 7-day wait."""
+    contract = await _get_owned_contract(contract_id, user)
+    return await billing.check_sla(db, contract, force=demo)
 
 
 @api_router.post("/billing/webhook")
@@ -869,10 +913,30 @@ app.add_middleware(
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
 
+_sla_task = None
+
+
+async def _sla_loop(interval: int):
+    while True:
+        try:
+            n = await billing.sweep_sla(db)
+            if n:
+                logger.info(f"SLA sweep checked {n} requests")
+        except Exception as e:
+            logger.error(f"SLA sweep failed: {e}")
+        await asyncio.sleep(interval)
+
+
 @app.on_event("startup")
 async def startup():
     await db.stripe_events.create_index("event_id", unique=True)
     await db.credit_ledger.create_index("event_id", unique=True)
+    await db.usage_events.create_index("identifier", unique=True)
+    await db.credit_notes.create_index("contract_id", unique=True)
+    global _sla_task
+    interval = int(os.environ.get("OPERON_SLA_SWEEP_SECONDS", "3600"))
+    if interval > 0:
+        _sla_task = asyncio.create_task(_sla_loop(interval))
     await db.users.create_index("email", unique=True)
     n = await seed_suppliers(db)
     if n:
@@ -881,4 +945,6 @@ async def startup():
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
+    if _sla_task:
+        _sla_task.cancel()
     client.close()

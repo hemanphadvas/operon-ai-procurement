@@ -1,6 +1,6 @@
 # Operon: B2B procurement matching
 
-Buyers post a request for goods or a service. Operon filters suppliers by the buyer's reach, then ranks the survivors by category fit, capacity and rating. Suppliers bid, the buyer picks one. Buyers can subscribe ($99/month, Stripe test mode) and receive 300 credits.
+Buyers post a request for goods or a service. Operon filters suppliers by the buyer's reach, then ranks the survivors by category fit, capacity and rating. Suppliers bid, the buyer picks one. Buyers can subscribe ($99/month plus usage, Stripe test mode) and receive a 300-credit Stripe credit grant.
 
 Stack: React (frontend), FastAPI (backend), MongoDB, Anthropic Python SDK, Stripe.
 
@@ -37,7 +37,15 @@ Demo login only: name, email, role, then a session cookie. There is no password,
 
 ### Stripe, test mode
 
-Everything created in Stripe is prefixed `OPERON_` (product `OPERON_Buyer_Pro`, price lookup key `OPERON_buyer_pro_monthly`). The product and price are created on first checkout if missing.
+Everything created in Stripe is prefixed `OPERON_`. One subscription holds three prices, created on first checkout if missing:
+
+| Item | Name / lookup key | Price |
+|---|---|---|
+| Flat plan | `OPERON_Buyer_Pro` / `OPERON_buyer_pro_monthly` | $99/month |
+| Meter (sum) + metered price | `OPERON_requests_posted` / `OPERON_requests_posted_usage` | $2.00 per request (assumption) |
+| Meter (sum) + metered price | `OPERON_valid_quotes` / `OPERON_valid_quotes_usage` | $1.00 per valid quote (assumption) |
+
+The two unit prices were not specified; change them with `OPERON_REQUEST_PRICE_CENTS` and `OPERON_QUOTE_PRICE_CENTS` before the first checkout (Stripe prices are immutable once created, so create a new lookup key if you change them later).
 
 ```bash
 stripe listen --forward-to localhost:8001/api/billing/webhook   # prints whsec_..., put it in STRIPE_WEBHOOK_SECRET
@@ -45,10 +53,22 @@ stripe listen --forward-to localhost:8001/api/billing/webhook   # prints whsec_.
 
 Then sign in as a buyer, click "Subscribe", pay with card `4242 4242 4242 4242` (any future expiry, any CVC).
 
-- `POST /api/billing/checkout`: creates a Checkout Session (subscription, $99/month).
-- `POST /api/billing/webhook`: verifies the signature on the raw body, skips event IDs already stored in `stripe_events`. On `checkout.session.completed` it marks the buyer active and grants 300 credits. Credits are stored in the `credit_ledger` collection (unique per event ID, so replays cannot grant twice) and mirrored to Stripe as a billing credit grant, falling back to a customer credit balance if the grant call fails.
-- Assumption to confirm: Stripe credits are money, so 1 app credit is mirrored as 1 cent (`OPERON_CREDIT_VALUE_CENTS`). Credit grants also only apply to metered prices, so against this flat-rate price the fallback is the one that has an effect.
-- The app does not spend credits anywhere yet. They are only granted and displayed.
+- `POST /api/billing/checkout`: Checkout Session in subscription mode with the three line items.
+- `POST /api/billing/webhook`: verifies the signature on the raw body and skips event IDs already stored in `stripe_events`. On `checkout.session.completed` it marks the buyer active and creates a Stripe **credit grant** of 300 credits that applies only to the two metered prices. If the grant call fails the webhook returns 500 so Stripe retries (the grant uses an idempotency key, so a retry cannot double-grant).
+- **Credits are money in Stripe.** 1 credit = `OPERON_CREDIT_VALUE_CENTS` cents, default 100 ($1), so 300 credits = $300 against usage. This is an assumption; it changed from the first version of this README (1 cent), because $3 would not cover a single month of usage at the prices above.
+- **The credits shown on the dashboard come from Stripe** (credit balance summary scoped to the two prices), read live on every dashboard load. There is no local counter. If Stripe cannot be reached the dashboard says so instead of showing a number. The `credit_ledger` collection is an audit log only. The earlier customer-balance fallback was removed because it would not show up in the credit balance.
+
+### Metering
+
+- Posting a request sends one meter event to `OPERON_requests_posted`. Identifier: `operon_request_<contract_id>`.
+- A **valid quote** sends one event to `OPERON_valid_quotes`. Identifier: `operon_quote_<bid_id>`. Valid means: submitted by a real supplier that was matched to the request, amount above 0, first quote from that supplier, request not closed. Simulated bids are never valid and never metered.
+- Events are billed to the buyer's Stripe customer. Events are only sent while the buyer has an active subscription; otherwise they are recorded as `skipped_no_active_subscription` and never billed later.
+- Every event is first written to the `usage_events` collection (unique identifier). A failed send is kept as `failed` and retried on the next dashboard load. Posting a request or quote never fails because Stripe is down.
+- Dashboard: the two counts are the number of events accepted by Stripe (from our own ledger, not Stripe's meter summaries), plus Stripe's upcoming-invoice preview.
+
+### 7-day quote guarantee
+
+If a request has fewer than 3 valid quotes 7 days after it was posted, one Stripe credit note is created for the request fee. A background sweep (`OPERON_SLA_SWEEP_SECONDS`, default hourly) checks old requests. The "Demo: 7-day quote check" button on each request on the buyer dashboard runs the same check immediately (`POST /api/contracts/<id>/sla-check?demo=true`). It is idempotent: a request gets at most one credit note. The note is created against the newest paid or open invoice that can absorb it (the $99 invoice is the usual one). If no such invoice exists the result is `owed_not_issued` with the reason, and the next check retries.
 
 ### Claude
 
@@ -64,7 +84,14 @@ Bids are never created automatically. The "Simulated supplier" button on the bid
 cd backend && pytest
 ```
 
-Uses an in-memory Mongo (`mongomock-motor`); no database or Stripe account needed. Stripe calls are stubbed, webhook signatures are real HMACs.
+Uses an in-memory Mongo (`mongomock-motor`); no database or Stripe account needed. Most Stripe calls are replaced by fakes; webhook signatures are real HMACs.
+
+Optionally validate the exact Stripe request shapes against [stripe-mock](https://github.com/stripe/stripe-mock) (an OpenAPI-validating mock, not real Stripe):
+
+```bash
+stripe-mock -http-port 12111 &
+STRIPE_MOCK_URL=http://localhost:12111 pytest
+```
 
 ## Built before the event vs during
 
@@ -74,7 +101,7 @@ During the event (this change): removal of Emergent (auth, LLM library, tracking
 
 ## Known gaps
 
-- The Stripe end-to-end flow (Checkout with 4242, Stripe CLI webhook forwarding) has not been run against Stripe; see the test report in the pull request.
+- Nothing has been run against real Stripe (Checkout with 4242, Stripe CLI webhook forwarding, meters, credit grants, invoice preview, credit notes). See the pull request for exactly what was and was not tested.
 - Demo login has no authentication.
-- No spending of credits, no cancellation UI (the `customer.subscription.deleted` webhook does mark the buyer inactive).
+- No cancellation UI (the `customer.subscription.deleted` webhook does mark the buyer inactive).
 - Supplier contact details are not stored (the old fake phone numbers and emails were removed).

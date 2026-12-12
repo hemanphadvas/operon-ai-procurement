@@ -19,7 +19,7 @@ def test_auth_required_and_demo_login(client):
     assert client.get("/api/auth/me").status_code == 401
     d = login(client, "Ann", "ann@example.com", "buyer")
     me = client.get("/api/auth/me").json()
-    assert me["email"] == "ann@example.com" and me["plan"] == "free" and me["credits"] == 0
+    assert me["email"] == "ann@example.com" and me["plan"] == "free" and "credits" not in me
     assert d["user"]["role"] == "buyer"
     assert client.post("/api/auth/demo-login", json={"name": "x", "email": "bad", "role": "buyer"}).status_code == 422
     client.post("/api/auth/logout")
@@ -102,10 +102,11 @@ def checkout_event(user_id, event_id="evt_1"):
 @pytest.fixture
 def stripe_calls(monkeypatch):
     calls = []
-    def fake_grant(customer_id, event_id):
-        calls.append((customer_id, event_id)); return "credit_grant"
     import billing
-    monkeypatch.setattr(billing, "grant_stripe_credits", fake_grant)
+    monkeypatch.setattr(billing, "usage_price_ids", lambda: ["price_req", "price_quo"])
+    def fake_grant(customer_id, event_id, price_ids):
+        calls.append((customer_id, event_id, price_ids)); return "credgr_1"
+    monkeypatch.setattr(billing, "grant_credits", fake_grant)
     return calls
 
 
@@ -122,25 +123,27 @@ def test_webhook_activates_and_grants_once(client, stripe_calls):
     uid = login(client, "Ann", "ann@example.com", "buyer")["user"]["user_id"]
     raw, h = signed(checkout_event(uid))
     r = client.post("/api/billing/webhook", content=raw, headers=h)
-    assert r.status_code == 200 and "300" in r.json()["result"]
+    assert r.status_code == 200 and "credgr_1" in r.json()["result"]
     me = client.get("/api/auth/me").json()
-    assert (me["plan"], me["subscription_status"], me["credits"]) == ("buyer_pro", "active", 300)
-    # replay of same event id: no double grant
+    assert (me["plan"], me["subscription_status"]) == ("buyer_pro", "active")
+    assert stripe_calls == [("cus_1", "evt_1", ["price_req", "price_quo"])]
     r2 = client.post("/api/billing/webhook", content=raw, headers=h)
     assert r2.json().get("duplicate") is True
-    assert client.get("/api/auth/me").json()["credits"] == 300
     assert len(stripe_calls) == 1
 
 
-def test_credit_grant_falls_back_to_customer_balance(monkeypatch):
+def test_failed_grant_returns_500_then_retry_succeeds(client, monkeypatch):
     import billing
-    seen = {}
-    def boom(**kw): raise stripe.InvalidRequestError("no credit grants", "x")
-    monkeypatch.setattr(stripe.billing.CreditGrant, "create", staticmethod(boom))
-    monkeypatch.setattr(stripe.Customer, "create_balance_transaction",
-                        staticmethod(lambda cid, **kw: seen.update(cid=cid, **kw)))
-    assert billing.grant_stripe_credits("cus_9", "evt_9") == "customer_balance"
-    assert seen["cid"] == "cus_9" and seen["amount"] == -300 * billing.CREDIT_VALUE_CENTS
+    uid = login(client, "Ann", "ann@example.com", "buyer")["user"]["user_id"]
+    monkeypatch.setattr(billing, "usage_price_ids", lambda: ["a", "b"])
+    def boom(*a): raise RuntimeError("stripe down")
+    monkeypatch.setattr(billing, "grant_credits", boom)
+    raw, h = signed(checkout_event(uid))
+    assert client.post("/api/billing/webhook", content=raw, headers=h).status_code == 500
+    monkeypatch.setattr(billing, "grant_credits", lambda c, e, p: "credgr_2")
+    raw, h = signed(checkout_event(uid))
+    r = client.post("/api/billing/webhook", content=raw, headers=h)
+    assert r.status_code == 200 and "credgr_2" in r.json()["result"]
 
 
 def test_checkout_endpoint_requires_stripe_config(client):
@@ -153,13 +156,13 @@ def test_checkout_creates_operon_subscription(client, monkeypatch):
     monkeypatch.setattr(stripe, "api_key", "sk_test_x")
     captured = {}
     monkeypatch.setattr(billing, "create_customer", lambda u: "cus_7")
-    monkeypatch.setattr(billing, "ensure_price", lambda: "price_7")
+    monkeypatch.setattr(billing, "ensure_prices", lambda: {"flat": "p1", "requests": "p2", "quotes": "p3"})
     class S: url = "https://checkout.stripe.test/s"; id = "cs_7"
     monkeypatch.setattr(billing, "create_checkout_session", lambda u, c, p, b: captured.update(c=c, p=p) or S())
     login(client, "Ann", "ann@example.com", "buyer")
     r = client.post("/api/billing/checkout")
     assert r.status_code == 200 and r.json()["url"].startswith("https://checkout")
-    assert captured == {"c": "cus_7", "p": "price_7"}
+    assert captured == {"c": "cus_7", "p": {"flat": "p1", "requests": "p2", "quotes": "p3"}}
     login(client, "Sam", "sam@example.com", "supplier")
     assert client.post("/api/billing/checkout").status_code == 403
 

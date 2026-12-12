@@ -4,6 +4,7 @@ os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
 os.environ["STRIPE_SECRET_KEY"] = ""
 os.environ["STRIPE_WEBHOOK_SECRET"] = "whsec_test_secret"
 os.environ.pop("ANTHROPIC_API_KEY", None)
+os.environ["OPERON_SLA_SWEEP_SECONDS"] = "0"
 
 import pytest
 from mongomock_motor import AsyncMongoMockClient

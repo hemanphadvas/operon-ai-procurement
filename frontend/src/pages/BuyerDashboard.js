@@ -40,6 +40,8 @@ const BuyerDashboard = () => {
   const [contracts, setContracts] = useState([]);
   const [billingBusy, setBillingBusy] = useState(false);
   const [billingMsg, setBillingMsg] = useState('');
+  const [summary, setSummary] = useState(null);
+  const [slaResult, setSlaResult] = useState({});
 
   useEffect(() => {
     if (!user) {
@@ -74,6 +76,8 @@ const BuyerDashboard = () => {
 
   const loadAllRealData = async () => {
     try {
+      fetch(`${BACKEND_URL}/api/billing/summary`, { credentials: 'include' })
+        .then(r => r.ok ? r.json() : null).then(d => d && setSummary(d)).catch(() => {});
       const [metricsRes, vendorsRes, activityRes, contractsRes] = await Promise.all([
         fetch(`${BACKEND_URL}/api/metrics/live`, { credentials: 'include' }),
         fetch(`${BACKEND_URL}/api/map/vendors`, { credentials: 'include' }),
@@ -116,6 +120,15 @@ const BuyerDashboard = () => {
       console.error('Failed to load real data:', error);
     }
   };
+
+  const runSlaCheck = async (contractId) => {
+    const r = await fetch(`${BACKEND_URL}/api/contracts/${contractId}/sla-check?demo=true`, { method: 'POST', credentials: 'include' });
+    const d = await r.json().catch(() => ({}));
+    setSlaResult((p) => ({ ...p, [contractId]: r.ok ? d : { status: 'error', error: d.detail } }));
+    loadAllRealData();
+  };
+
+  const money = (cents) => (cents == null ? 'n/a' : `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`);
 
   const startCheckout = async () => {
     setBillingBusy(true);
@@ -262,7 +275,10 @@ const BuyerDashboard = () => {
             <div>
               <div className='text-sm uppercase tracking-wider' style={{ color: 'var(--muted)' }}>Credits</div>
               <div className='text-xl font-bold mono' style={{ color: 'var(--text)' }} data-testid='credits-balance'>
-                {user?.credits ?? 0}
+                {summary?.credits ? summary.credits.available_credits : 'n/a'}
+              </div>
+              <div className='text-xs' style={{ color: 'var(--muted)' }}>
+                {summary?.credits ? 'from Stripe' : (summary?.credits_error ? `Stripe: ${summary.credits_error}` : 'subscribe to get credits')}
               </div>
             </div>
           </div>
@@ -281,6 +297,45 @@ const BuyerDashboard = () => {
             )}
           </div>
         </div>
+
+        {summary?.usage && (
+          <div className='card p-5' data-testid='usage-card'>
+            <div className='flex flex-wrap gap-10 mb-4'>
+              <div>
+                <div className='text-sm uppercase tracking-wider' style={{ color: 'var(--muted)' }}>Requests posted (metered)</div>
+                <div className='text-2xl font-bold mono' data-testid='count-requests' style={{ color: 'var(--text)' }}>{summary.usage.requests_posted}</div>
+                <div className='text-xs' style={{ color: 'var(--muted)' }}>{money(summary.unit_prices_cents.requests_posted)} each</div>
+              </div>
+              <div>
+                <div className='text-sm uppercase tracking-wider' style={{ color: 'var(--muted)' }}>Valid quotes (metered)</div>
+                <div className='text-2xl font-bold mono' data-testid='count-quotes' style={{ color: 'var(--text)' }}>{summary.usage.valid_quotes}</div>
+                <div className='text-xs' style={{ color: 'var(--muted)' }}>{money(summary.unit_prices_cents.valid_quotes)} each</div>
+              </div>
+              {(summary.usage.failed_to_send > 0 || summary.usage.not_billed > 0) && (
+                <div className='text-xs self-end' style={{ color: 'var(--muted)' }}>
+                  {summary.usage.failed_to_send} waiting to send, {summary.usage.not_billed} not billed (no active subscription)
+                </div>
+              )}
+            </div>
+            <div className='text-sm uppercase tracking-wider mb-2' style={{ color: 'var(--muted)' }}>Upcoming invoice (Stripe preview)</div>
+            {summary.invoice_preview ? (
+              <div data-testid='invoice-preview'>
+                {summary.invoice_preview.lines.map((l, i) => (
+                  <div key={i} className='flex justify-between text-sm py-1' style={{ color: 'var(--text)' }}>
+                    <span>{l.description}</span><span className='mono'>{money(l.amount_cents)}</span>
+                  </div>
+                ))}
+                <div className='flex justify-between text-sm font-bold pt-2 border-t' style={{ borderColor: 'var(--border)', color: 'var(--text)' }}>
+                  <span>Amount due</span><span className='mono'>{money(summary.invoice_preview.amount_due_cents)}</span>
+                </div>
+              </div>
+            ) : (
+              <div className='text-sm' style={{ color: 'var(--muted)' }}>
+                {summary.invoice_preview_error ? `Unavailable: ${summary.invoice_preview_error}` : 'Subscribe to see an invoice preview'}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className='grid grid-cols-1 lg:grid-cols-3 gap-6'>
           {/* MAP-FIRST OPERATIONAL VIEW - REAL VENDOR LOCATIONS */}
@@ -434,8 +489,25 @@ const BuyerDashboard = () => {
                     <div className='text-sm' style={{ color: 'var(--muted)' }}>
                       {contract.type} | {contract.quantity_or_hours} {contract.type === 'service' ? 'hours' : 'units'} | {contract.location} | ${contract.target_price.toLocaleString('en-US')}
                     </div>
+                    {slaResult[contract.contract_id] && (
+                      <div className='text-xs mt-1' style={{ color: 'var(--muted)' }} data-testid={`sla-result-${contract.contract_id}`}>
+                        {slaResult[contract.contract_id].status === 'issued' && `Credit note ${slaResult[contract.contract_id].credit_note_id} issued (${slaResult[contract.contract_id].valid_quotes} valid quotes)`}
+                        {slaResult[contract.contract_id].status === 'met' && `Guarantee met (${slaResult[contract.contract_id].valid_quotes} valid quotes), no credit`}
+                        {slaResult[contract.contract_id].status === 'owed_not_issued' && `Credit owed but not issued: ${slaResult[contract.contract_id].error}`}
+                        {slaResult[contract.contract_id].status === 'error' && `Error: ${slaResult[contract.contract_id].error}`}
+                      </div>
+                    )}
                   </div>
                   <div className='flex items-center gap-3'>
+                    <button
+                      onClick={() => runSlaCheck(contract.contract_id)}
+                      className='text-xs px-2 py-1 rounded-sm border'
+                      style={{ borderColor: 'var(--border)', color: 'var(--text)' }}
+                      data-testid={`sla-demo-${contract.contract_id}`}
+                      title='Demo: treat the 7-day window as elapsed and credit the request fee if fewer than 3 valid quotes'
+                    >
+                      Demo: 7-day quote check
+                    </button>
                     <span className={`badge badge-${contract.status}`}>{contract.status}</span>
                   </div>
                 </div>
