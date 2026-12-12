@@ -46,6 +46,10 @@ def configure() -> None:
     if key and not key.startswith(("sk_test_", "rk_test_")):
         raise RuntimeError("STRIPE_SECRET_KEY must be a test-mode key (sk_test_...)")
     stripe.api_key = key or None
+    # Behind a TLS-inspecting proxy the SDK's bundled CA list is rejected; honour an explicit bundle.
+    ca = os.environ.get("STRIPE_CA_BUNDLE") or os.environ.get("REQUESTS_CA_BUNDLE")
+    if ca and os.path.exists(ca):
+        stripe.ca_bundle_path = ca
     base = os.environ.get("STRIPE_API_BASE")  # only for pointing at stripe-mock locally
     if base:
         stripe.api_base = base
@@ -244,7 +248,10 @@ def create_award_invoice(customer_id: str, award: dict) -> dict:
 
 # ------------------------------------------------------------------ SLA credit note
 def create_credit_note(customer_id: str, subscription_id: str, contract_id: str, cents: int) -> str:
-    """Credit the request posting fee against the newest paid/open invoice that can absorb it."""
+    """Credit the request posting fee against the newest paid/open invoice that can absorb it.
+    Verified against live Stripe: an invoice whose usage was fully covered by the credit grant has a
+    creditable amount of $0 and Stripe rejects any credit note on it, so those are skipped and the
+    credit lands on the $99 plan invoice (customer balance) instead."""
     invoices = stripe.Invoice.list(customer=customer_id, subscription=subscription_id, limit=10).data
     candidates = [i for i in invoices if i.status in ("paid", "open") and (i.total or 0) >= cents]
     if not candidates:
