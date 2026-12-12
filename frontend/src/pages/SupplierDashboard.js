@@ -18,8 +18,13 @@ const SupplierDashboard = () => {
   const [notificationMode, setNotificationMode] = useState('real-time');
 
   const [profileData, setProfileData] = useState({
-    categories: '',
-    location: '',
+    goods: '',
+    services: '',
+    city: '',
+    region: '',
+    country: '',
+    latitude: '',
+    longitude: '',
     capacity: '',
     company_name: ''
   });
@@ -144,8 +149,15 @@ const SupplierDashboard = () => {
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
-          categories: profileData.categories.split(',').map(c => c.trim()),
-          location: profileData.location,
+          offers: {
+            goods_categories: profileData.goods.split(',').map(c => c.trim()).filter(Boolean),
+            service_categories: profileData.services.split(',').map(c => c.trim()).filter(Boolean)
+          },
+          city: profileData.city,
+          region: profileData.region || null,
+          country: profileData.country,
+          latitude: parseFloat(profileData.latitude),
+          longitude: parseFloat(profileData.longitude),
           capacity: parseInt(profileData.capacity),
           company_name: profileData.company_name
         })
@@ -269,27 +281,35 @@ const SupplierDashboard = () => {
                 />
               </div>
               <div>
-                <label>Categories (comma-separated)</label>
-                <input
-                  data-testid="profile-categories-input"
-                  type="text"
-                  required
-                  placeholder="e.g., Steel, Electronics, Raw Materials"
-                  value={profileData.categories}
-                  onChange={(e) => setProfileData({ ...profileData, categories: e.target.value })}
-                />
+                <label>Goods categories (comma-separated)</label>
+                <input data-testid="profile-goods-input" type="text" placeholder="e.g., Steel & Metals, Electronics"
+                  value={profileData.goods} onChange={(e) => setProfileData({ ...profileData, goods: e.target.value })} />
+              </div>
+              <div>
+                <label>Service categories (comma-separated)</label>
+                <input data-testid="profile-services-input" type="text" placeholder="e.g., Logistics & Freight"
+                  value={profileData.services} onChange={(e) => setProfileData({ ...profileData, services: e.target.value })} />
+              </div>
+              <div className="grid grid-cols-3 gap-4">
+                <div><label>City</label>
+                  <input data-testid="profile-city-input" required value={profileData.city}
+                    onChange={(e) => setProfileData({ ...profileData, city: e.target.value })} /></div>
+                <div><label>Region</label>
+                  <input data-testid="profile-region-input" value={profileData.region}
+                    onChange={(e) => setProfileData({ ...profileData, region: e.target.value })} /></div>
+                <div><label>Country</label>
+                  <input data-testid="profile-country-input" required value={profileData.country}
+                    onChange={(e) => setProfileData({ ...profileData, country: e.target.value })} /></div>
               </div>
               <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label>Location</label>
-                  <input
-                    data-testid="profile-location-input"
-                    type="text"
-                    required
-                    value={profileData.location}
-                    onChange={(e) => setProfileData({ ...profileData, location: e.target.value })}
-                  />
-                </div>
+                <div><label>Latitude</label>
+                  <input data-testid="profile-lat-input" type="number" step="any" required value={profileData.latitude}
+                    onChange={(e) => setProfileData({ ...profileData, latitude: e.target.value })} /></div>
+                <div><label>Longitude</label>
+                  <input data-testid="profile-lon-input" type="number" step="any" required value={profileData.longitude}
+                    onChange={(e) => setProfileData({ ...profileData, longitude: e.target.value })} /></div>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label>Capacity (units)</label>
                   <input

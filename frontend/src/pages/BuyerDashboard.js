@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import DashboardLayout from '../components/DashboardLayout';
-import { TrendUp, Users, CheckCircle, CurrencyInr, Sparkle, Clock } from '@phosphor-icons/react';
+import { TrendUp, Users, CheckCircle, CurrencyDollar, Sparkle, Clock } from '@phosphor-icons/react';
 import { MapContainer, TileLayer, Marker, Popup, Circle } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -26,14 +26,6 @@ const createColorIcon = (color) => {
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 
-// HARDCODED VENDORS - ALWAYS SHOW ON MAP
-const HARDCODED_VENDORS = [
-  { name: "Global Steel Corp", latitude: 11.0168, longitude: 76.9558, location: "Coimbatore", rating: 4.5 },
-  { name: "Tech Materials Ltd", latitude: 13.0827, longitude: 80.2707, location: "Chennai", rating: 4.7 },
-  { name: "Prime Suppliers Inc", latitude: 12.9716, longitude: 77.5946, location: "Bangalore", rating: 4.2 },
-  { name: "Industrial Partners Co", latitude: 17.3850, longitude: 78.4867, location: "Hyderabad", rating: 4.0 }
-];
-
 const BuyerDashboard = () => {
   const navigate = useNavigate();
   const location = useLocation();
@@ -46,6 +38,8 @@ const BuyerDashboard = () => {
   const [bestSupplier, setBestSupplier] = useState(null);
   const [activityFeed, setActivityFeed] = useState([]);
   const [contracts, setContracts] = useState([]);
+  const [billingBusy, setBillingBusy] = useState(false);
+  const [billingMsg, setBillingMsg] = useState('');
 
   useEffect(() => {
     if (!user) {
@@ -122,6 +116,45 @@ const BuyerDashboard = () => {
       console.error('Failed to load real data:', error);
     }
   };
+
+  const startCheckout = async () => {
+    setBillingBusy(true);
+    setBillingMsg('');
+    try {
+      const r = await fetch(`${BACKEND_URL}/api/billing/checkout`, { method: 'POST', credentials: 'include' });
+      const data = await r.json();
+      if (r.ok && data.url) {
+        window.location.href = data.url;
+        return;
+      }
+      setBillingMsg(data.detail || 'Could not start checkout');
+    } catch (e) {
+      setBillingMsg('Could not reach the server');
+    } finally {
+      setBillingBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    // After returning from Stripe the webhook may land a moment later: poll briefly.
+    if (new URLSearchParams(window.location.search).get('checkout') !== 'success') return;
+    setBillingMsg('Payment received. Waiting for confirmation...');
+    let tries = 0;
+    const t = setInterval(async () => {
+      tries += 1;
+      const r = await fetch(`${BACKEND_URL}/api/auth/me`, { credentials: 'include' });
+      if (r.ok) {
+        const u = await r.json();
+        if (u.subscription_status === 'active') {
+          setUser(u);
+          setBillingMsg('Subscription active.');
+          clearInterval(t);
+        }
+      }
+      if (tries >= 20) { setBillingMsg('Still waiting for Stripe confirmation. Refresh in a moment.'); clearInterval(t); }
+    }, 1500);
+    return () => clearInterval(t);
+  }, []);
 
   const handleLogout = async () => {
     try {
@@ -206,14 +239,46 @@ const BuyerDashboard = () => {
 
           <div className='card p-5' data-testid='metric-avg-bid'>
             <div className='flex items-center justify-between mb-3'>
-              <CurrencyInr size={28} style={{ color: 'var(--primary)' }} weight='fill' />
+              <CurrencyDollar size={28} style={{ color: 'var(--primary)' }} weight='fill' />
             </div>
             <div className='text-3xl font-bold mb-1 mono' style={{ color: 'var(--text)' }}>
-              {'\u20B9'}{liveMetrics?.avg_bid_price?.toLocaleString('en-IN') || 0}
+              ${liveMetrics?.avg_bid_price?.toLocaleString('en-US') || 0}
             </div>
             <div className='text-sm uppercase tracking-wider' style={{ color: 'var(--muted)' }}>
               Avg Bid Price
             </div>
+          </div>
+        </div>
+
+        {/* PLAN AND CREDITS */}
+        <div className='card p-5 flex flex-wrap items-center justify-between gap-4' data-testid='billing-card'>
+          <div className='flex gap-10'>
+            <div>
+              <div className='text-sm uppercase tracking-wider' style={{ color: 'var(--muted)' }}>Plan</div>
+              <div className='text-xl font-bold' style={{ color: 'var(--text)' }} data-testid='plan-name'>
+                {user?.subscription_status === 'active' ? 'Buyer Pro ($99/month)' : 'Free'}
+              </div>
+            </div>
+            <div>
+              <div className='text-sm uppercase tracking-wider' style={{ color: 'var(--muted)' }}>Credits</div>
+              <div className='text-xl font-bold mono' style={{ color: 'var(--text)' }} data-testid='credits-balance'>
+                {user?.credits ?? 0}
+              </div>
+            </div>
+          </div>
+          <div className='flex items-center gap-3'>
+            {billingMsg && <span className='text-sm' style={{ color: 'var(--muted)' }}>{billingMsg}</span>}
+            {user?.subscription_status !== 'active' && (
+              <button
+                onClick={startCheckout}
+                disabled={billingBusy}
+                className='px-4 py-2 rounded-xl text-sm font-medium text-white'
+                style={{ backgroundColor: 'var(--primary)', opacity: billingBusy ? 0.6 : 1 }}
+                data-testid='subscribe-button'
+              >
+                {billingBusy ? 'Opening Stripe...' : 'Subscribe: $99/month (test mode)'}
+              </button>
+            )}
           </div>
         </div>
 
@@ -234,21 +299,21 @@ const BuyerDashboard = () => {
               </div>
               <div className='flex items-center gap-2'>
                 <div style={{ width: 12, height: 12, borderRadius: '50%', backgroundColor: '#3B82F6' }}></div>
-                AI Recommended
+                Matched
               </div>
             </div>
             <div style={{ height: '500px', borderRadius: '16px', overflow: 'hidden' }}>
               <MapContainer
-                center={[13.0827, 77.5946]}
-                zoom={6}
+                center={[30, 10]}
+                zoom={2}
                 style={{ height: '100%', width: '100%' }}
               >
                 <TileLayer
                   url='https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
                   attribution='&copy; OpenStreetMap'
                 />
-                {HARDCODED_VENDORS.map((vendor, index) => {
-                  const markerColor = mapVendors.find(v => v.name === vendor.name)?.color === 'green' ? '#10B981' : '#FBBF24';
+                {mapVendors.map((vendor, index) => {
+                  const markerColor = { green: '#10B981', yellow: '#FBBF24' }[vendor.color] || '#3B82F6';
                   return (
                     <Marker 
                       key={index} 
@@ -294,7 +359,7 @@ const BuyerDashboard = () => {
                 <div className='pt-3 border-t' style={{ borderColor: 'var(--border)' }}>
                   <div className='text-sm text-right' style={{ color: 'var(--muted)' }}>
                     Bid: <span className='font-bold mono' style={{ color: 'var(--text)' }}>
-                      {'\u20B9'}{bestSupplier.best_supplier.amount.toLocaleString('en-IN')}
+                      ${bestSupplier.best_supplier.amount.toLocaleString('en-US')}
                     </span>
                   </div>
                 </div>
@@ -322,7 +387,7 @@ const BuyerDashboard = () => {
                       <div className='flex-1 min-w-0'>
                         <div className='text-sm font-medium' style={{ color: 'var(--text)' }}>
                           {activity.event_type === 'contract_created' && `New contract: ${activity.details.product}`}
-                          {activity.event_type === 'bid_submitted' && `Bid submitted: \u20B9${activity.details.amount?.toLocaleString()}`}
+                          {activity.event_type === 'bid_submitted' && `${activity.details.simulated ? 'Simulated bid' : 'Bid submitted'}: $${activity.details.amount?.toLocaleString()}`}
                           {activity.event_type === 'vendor_invited' && 'Vendor invited to contract'}
                         </div>
                         <div className='text-xs mt-1' style={{ color: 'var(--muted)' }}>
@@ -367,7 +432,7 @@ const BuyerDashboard = () => {
                   <div className='flex-1'>
                     <div className='font-medium mb-1' style={{ color: 'var(--text)' }}>{contract.product}</div>
                     <div className='text-sm' style={{ color: 'var(--muted)' }}>
-                      {contract.quantity} units | {contract.location} | {'\u20B9'}{contract.budget.toLocaleString('en-IN')}
+                      {contract.type} | {contract.quantity_or_hours} {contract.type === 'service' ? 'hours' : 'units'} | {contract.location} | ${contract.target_price.toLocaleString('en-US')}
                     </div>
                   </div>
                   <div className='flex items-center gap-3'>

@@ -47,7 +47,7 @@ const VendorsPage = () => {
             category: 'Materials',
             score: match.score,
             status: match.status === 'bid_submitted' ? 'bid_submitted' : 'invited',
-            legitimacy: 'Verified'
+            legitimacy: 'Not verified'
           }));
           setDiscoveredVendors(vendors);
         }

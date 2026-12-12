@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useParams, useLocation } from 'react-router-dom';
 import DashboardLayout from '../components/DashboardLayout';
-import { MapPin, ArrowLeft, Star, Phone, EnvelopeSimple, CheckCircle } from '@phosphor-icons/react';
+import { MapPin, ArrowLeft, Star, CheckCircle } from '@phosphor-icons/react';
 import { MapContainer, TileLayer, Marker, Popup } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
@@ -14,37 +14,6 @@ L.Icon.Default.mergeOptions({
 });
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
-
-const PREDEFINED_VENDORS = [
-  {
-    name: "Global Steel Corp",
-    latitude: 11.0168, longitude: 76.9558,
-    location: "Coimbatore", rating: 4.5,
-    phone: "+91 422 256 7890", email: "sales@globalsteel.co.in",
-    distance: "320 km"
-  },
-  {
-    name: "Tech Materials Ltd",
-    latitude: 13.0827, longitude: 80.2707,
-    location: "Chennai", rating: 4.7,
-    phone: "+91 44 2815 3400", email: "bids@techmaterials.in",
-    distance: "180 km"
-  },
-  {
-    name: "Prime Suppliers Inc",
-    latitude: 12.9716, longitude: 77.5946,
-    location: "Bangalore", rating: 4.2,
-    phone: "+91 80 4112 6700", email: "procurement@primesuppliers.in",
-    distance: "45 km"
-  },
-  {
-    name: "Industrial Partners Co",
-    latitude: 17.3850, longitude: 78.4867,
-    location: "Hyderabad", rating: 4.0,
-    phone: "+91 40 6634 2100", email: "contracts@industrialpartners.in",
-    distance: "570 km"
-  }
-];
 
 const createColorIcon = (color) => {
   return L.divIcon({
@@ -59,7 +28,9 @@ const BidsView = () => {
   const navigate = useNavigate();
   const { contractId } = useParams();
   const location = useLocation();
-  const contract = location.state?.contract;
+  const [contract, setContract] = useState(location.state?.contract || null);
+  const [matches, setMatches] = useState([]);
+  const [vendors, setVendors] = useState([]);
 
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -78,6 +49,10 @@ const BidsView = () => {
       if (!userRes.ok) { navigate('/'); return; }
       const userData = await userRes.json();
       setUser(userData);
+      if (!contract) {
+        const cRes = await fetch(`${BACKEND_URL}/api/contracts/${contractId}`, { credentials: 'include' });
+        if (cRes.ok) setContract(await cRes.json());
+      }
       await loadBids();
       setLoading(false);
     } catch (error) {
@@ -88,6 +63,12 @@ const BidsView = () => {
 
   const loadBids = async () => {
     try {
+      const [mRes, vRes] = await Promise.all([
+        fetch(`${BACKEND_URL}/api/matches?contract_id=${contractId}`, { credentials: 'include' }),
+        fetch(`${BACKEND_URL}/api/map/vendors?contract_id=${contractId}`, { credentials: 'include' })
+      ]);
+      if (mRes.ok) setMatches(await mRes.json());
+      if (vRes.ok) setVendors((await vRes.json()).vendors);
       const bidsRes = await fetch(`${BACKEND_URL}/api/bids?contract_id=${contractId}`, { credentials: 'include' });
       if (bidsRes.ok) {
         const bidsData = await bidsRes.json();
@@ -107,7 +88,7 @@ const BidsView = () => {
       });
       if (response.ok) {
         const result = await response.json();
-        alert(`Vendor Selected!\n${vendorName} - Amount: Rs.${result.amount.toLocaleString('en-IN')}`);
+        alert(`Vendor Selected!\n${vendorName} - Amount: $${result.amount.toLocaleString('en-US')}`);
         navigate('/contracts');
       }
     } catch (error) {
@@ -115,6 +96,15 @@ const BidsView = () => {
     } finally {
       setSelecting(null);
     }
+  };
+
+  const simulateSupplier = async () => {
+    // Demo only: the next matched supplier without a bid submits a flagged, simulated bid.
+    const sorted = [...matches].sort((x, y) => y.score - x.score);
+    const idx = sorted.findIndex(m => !bids.find(b => b.supplier_id === m.supplier_id));
+    if (idx < 0) return;
+    await fetch(`${BACKEND_URL}/api/simulate/bid/${contractId}?vendor_index=${idx}`, { method: 'POST', credentials: 'include' });
+    loadBids();
   };
 
   const handleLogout = async () => {
@@ -125,6 +115,7 @@ const BidsView = () => {
   };
 
   const getVendorBid = (vendorName) => bids.find(b => b.supplier_name === vendorName);
+  const centre = contract?.buyer_latitude != null ? [contract.buyer_latitude, contract.buyer_longitude] : [30, 10];
 
   const getMarkerColor = (vendorName) => {
     const bid = getVendorBid(vendorName);
@@ -157,7 +148,7 @@ const BidsView = () => {
             {contract?.product || 'Contract Bids'}
           </h2>
           <p className="text-sm" style={{ color: 'var(--muted)' }}>
-            Budget: Rs.{contract?.budget?.toLocaleString('en-IN')} | Timeline: {contract?.timeline} | {contract?.location}
+            {contract?.type} | Target price: ${contract?.target_price?.toLocaleString('en-US')} | Timeline: {contract?.timeline} | {contract?.location} | Reach: {contract?.reach?.type}{contract?.reach?.radius_km ? ` ${contract.reach.radius_km} km` : ''}
           </p>
         </div>
 
@@ -181,15 +172,15 @@ const BidsView = () => {
           </div>
           <div style={{ height: '340px', borderRadius: '12px', overflow: 'hidden' }}>
             <MapContainer
-              center={[13.5, 78.5]}
-              zoom={6}
+              center={centre}
+              zoom={contract?.reach?.type === 'radius' ? 5 : 3}
               style={{ height: '100%', width: '100%' }}
             >
               <TileLayer
                 url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
                 attribution='&copy; OpenStreetMap'
               />
-              {PREDEFINED_VENDORS.map((vendor, index) => (
+              {vendors.map((vendor, index) => (
                 <Marker
                   key={index}
                   position={[vendor.latitude, vendor.longitude]}
@@ -201,7 +192,7 @@ const BidsView = () => {
                       {vendor.location}<br />
                       Rating: {vendor.rating}/5
                       {getVendorBid(vendor.name) && (
-                        <><br />Bid: Rs.{getVendorBid(vendor.name).amount.toLocaleString('en-IN')}</>
+                        <><br />Bid: ${getVendorBid(vendor.name).amount.toLocaleString('en-US')}</>
                       )}
                     </div>
                   </Popup>
@@ -214,22 +205,33 @@ const BidsView = () => {
         {/* VENDOR LIST BELOW MAP */}
         <div data-testid="vendor-list-section">
           <h3 className="text-base font-semibold mb-4" style={{ fontFamily: 'Cabinet Grotesk, sans-serif', color: 'var(--text)' }}>
-            Vendors ({PREDEFINED_VENDORS.length})
+            Matched suppliers ({matches.length})
           </h3>
+          <button
+            data-testid="simulated-supplier-button"
+            onClick={simulateSupplier}
+            className="mb-4 px-4 py-2 rounded-xl text-sm font-medium border"
+            style={{ borderColor: 'var(--border)', color: 'var(--text)' }}
+          >
+            Simulated supplier
+          </button>
+          {matches.length === 0 && (
+            <p className="text-sm mb-4" style={{ color: 'var(--muted)' }}>No suppliers within this request's reach and category.</p>
+          )}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {PREDEFINED_VENDORS.map((vendor, index) => {
-              const bid = getVendorBid(vendor.name);
-              const bidAmount = bid ? bid.amount : contract?.budget ? Math.round(contract.budget * (0.85 + index * 0.05)) : 0;
+            {[...matches].sort((x, y) => y.score - x.score).map((m, index) => {
+              const vendor = vendors.find(v => v.user_id === m.supplier_id) || { name: m.supplier_name, location: '', rating: 0 };
+              const bid = bids.find(bb => bb.supplier_id === m.supplier_id);
               return (
                 <div
-                  key={vendor.name}
+                  key={m.match_id}
                   className="card p-5"
                   style={{ borderLeft: bid ? '4px solid #10B981' : '4px solid #FBBF24' }}
                   data-testid={`vendor-card-${index}`}
                 >
                   <div className="flex items-start justify-between mb-3">
                     <div>
-                      <h4 className="text-base font-semibold" style={{ color: 'var(--text)' }}>{vendor.name}</h4>
+                      <h4 className="text-base font-semibold" style={{ color: 'var(--text)' }}>{m.supplier_name}</h4>
                       <p className="text-xs" style={{ color: 'var(--muted)' }}>{vendor.location}</p>
                     </div>
                     <div className="flex items-center gap-1 px-2 py-1 rounded-lg" style={{ backgroundColor: 'rgba(16,185,129,0.1)' }}>
@@ -238,35 +240,31 @@ const BidsView = () => {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-y-2 text-sm mb-4" style={{ color: 'var(--muted)' }}>
+                  <div className="grid grid-cols-3 gap-y-2 text-sm mb-4" style={{ color: 'var(--muted)' }}>
                     <div>
-                      <span className="text-xs uppercase tracking-wide">Distance</span>
-                      <div className="font-medium" style={{ color: 'var(--text)' }}>{vendor.distance}</div>
+                      <span className="text-xs uppercase tracking-wide">Match score</span>
+                      <div className="font-medium" style={{ color: 'var(--text)' }}>{m.score}</div>
                     </div>
                     <div>
-                      <span className="text-xs uppercase tracking-wide">Bid Amount</span>
+                      <span className="text-xs uppercase tracking-wide">Distance</span>
+                      <div className="font-medium" style={{ color: 'var(--text)' }}>{m.distance_km != null ? `${Math.round(m.distance_km)} km` : 'n/a'}</div>
+                    </div>
+                    <div>
+                      <span className="text-xs uppercase tracking-wide">Bid</span>
                       <div className="font-bold mono" style={{ color: 'var(--primary)' }}>
-                        Rs.{bidAmount.toLocaleString('en-IN')}
+                        {bid ? `$${bid.amount.toLocaleString('en-US')}` : 'none yet'}
                       </div>
                     </div>
                   </div>
-
-                  <div className="space-y-1 text-sm mb-4" style={{ color: 'var(--muted)' }}>
-                    <div className="flex items-center gap-2">
-                      <Phone size={14} />
-                      <span>{vendor.phone}</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <EnvelopeSimple size={14} />
-                      <span>{vendor.email}</span>
-                    </div>
-                  </div>
+                  {bid?.simulated && (
+                    <p className="text-xs mb-3" style={{ color: '#B45309' }}>Simulated supplier: demo bid, not a real offer.</p>
+                  )}
 
                   <button
                     data-testid={`select-vendor-button-${index}`}
                     onClick={() => {
                       if (bid) {
-                        handleSelectVendor(bid.bid_id, vendor.name);
+                        handleSelectVendor(bid.bid_id, m.supplier_name);
                       }
                     }}
                     disabled={!bid || selecting === bid?.bid_id}

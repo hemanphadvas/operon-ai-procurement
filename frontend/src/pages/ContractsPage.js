@@ -122,12 +122,12 @@ const ContractsPage = () => {
 
               <div className="space-y-2 mb-4 text-sm" style={{ color: 'var(--muted)' }}>
                 <div className="flex justify-between">
-                  <span>Quantity:</span>
-                  <span className="font-medium mono" style={{ color: 'var(--text)' }}>{contract.quantity}</span>
+                  <span>{contract.type === 'service' ? 'Hours' : 'Quantity'}:</span>
+                  <span className="font-medium mono" style={{ color: 'var(--text)' }}>{contract.quantity_or_hours}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span>Budget:</span>
-                  <span className="font-medium mono" style={{ color: 'var(--text)' }}>{'\u20B9'}{contract.budget.toLocaleString('en-IN')}</span>
+                  <span>Target price:</span>
+                  <span className="font-medium mono" style={{ color: 'var(--text)' }}>${contract.target_price.toLocaleString('en-US')}</span>
                 </div>
                 <div className="flex justify-between">
                   <span>Location:</span>

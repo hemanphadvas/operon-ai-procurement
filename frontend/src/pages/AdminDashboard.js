@@ -278,7 +278,7 @@ const AdminDashboard = () => {
                     <td className="mono text-xs">{contract.contract_id}</td>
                     <td>{contract.buyer_name}</td>
                     <td>{contract.product}</td>
-                    <td className="number mono">{contract.quantity}</td>
+                    <td className="number mono">{contract.quantity_or_hours}</td>
                     <td>{contract.location}</td>
                     <td>
                       <span className={`badge badge-${contract.status}`}>{contract.status}</span>

@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { BrowserRouter, Routes, Route, useLocation } from 'react-router-dom';
+import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import Login from './pages/Login';
-import AuthCallback from './pages/AuthCallback';
+import SupplierDashboard from './pages/SupplierDashboard';
+import AdminDashboard from './pages/AdminDashboard';
 import BuyerDashboard from './pages/BuyerDashboard';
 import RoleSelection from './pages/RoleSelection';
 import CreateContract from './pages/CreateContract';
@@ -12,18 +13,13 @@ import Account from './pages/Account';
 import '@/App.css';
 
 function AppRouter() {
-  const location = useLocation();
-  
-  // CRITICAL: Detect session_id synchronously during render
-  if (location.hash?.includes('session_id=')) {
-    return <AuthCallback />;
-  }
-  
   return (
     <Routes>
       <Route path='/' element={<Login />} />
       <Route path='/role-selection' element={<RoleSelection />} />
       <Route path='/buyer' element={<BuyerDashboard />} />
+      <Route path='/supplier' element={<SupplierDashboard />} />
+      <Route path='/admin' element={<AdminDashboard />} />
       <Route path='/contracts' element={<ContractsPage />} />
       <Route path='/bids/:contractId' element={<BidsView />} />
       <Route path='/create-contract' element={<CreateContract />} />
