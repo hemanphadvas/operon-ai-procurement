@@ -16,11 +16,11 @@ const DashboardLayout = ({ children, user, onLogout }) => {
   const isActive = (path) => location.pathname === path;
 
   return (
-    <div className="flex h-screen" style={{ backgroundColor: 'var(--background)' }}>
+    <div className="flex flex-col md:flex-row min-h-screen md:h-screen" style={{ backgroundColor: 'var(--background)' }}>
       {/* Sidebar */}
-      <div className="w-[220px] min-w-[220px] border-r flex flex-col" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', borderRadius: '16px', margin: '8px' }}>
+      <div className="md:w-[220px] md:min-w-[220px] border-r flex flex-col" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', borderRadius: '16px', margin: '8px' }}>
         {/* Logo */}
-        <div className="p-6 border-b" style={{ borderColor: 'var(--border)' }}>
+        <div className="p-3 md:p-6 border-b" style={{ borderColor: 'var(--border)' }}>
           <div className="flex items-center gap-3">
             <Cube size={32} weight="bold" style={{ color: 'var(--primary)' }} />
             <h1 className="text-2xl font-bold" style={{ fontFamily: 'Cabinet Grotesk, sans-serif', color: 'var(--text)' }}>Operon</h1>
@@ -28,13 +28,13 @@ const DashboardLayout = ({ children, user, onLogout }) => {
         </div>
 
         {/* Navigation */}
-        <nav className="flex-1 p-4 space-y-1">
+        <nav className="flex-1 p-2 md:p-4 flex md:block gap-1 md:space-y-1 overflow-x-auto text-sm md:text-base" aria-label="Main">
           {navItems.map((item) => (
             <button
               key={item.path}
               data-testid={`nav-${item.label.toLowerCase()}`}
               onClick={() => navigate(item.path)}
-              className={`w-full flex items-center gap-3 px-4 py-3 rounded-2xl transition-all ${
+              className={`md:w-full flex items-center gap-2 md:gap-3 px-3 md:px-4 py-2 md:py-3 whitespace-nowrap rounded-2xl transition-all ${
                 isActive(item.path) ? 'font-medium' : ''
               }`}
               style={{
@@ -49,8 +49,8 @@ const DashboardLayout = ({ children, user, onLogout }) => {
         </nav>
 
         {/* User Section */}
-        <div className="p-4 border-t" style={{ borderColor: 'var(--border)' }}>
-          <div className="flex items-center gap-3 px-4 py-3">
+        <div className="p-2 md:p-4 border-t flex md:block items-center justify-between" style={{ borderColor: 'var(--border)' }}>
+          <div className="flex items-center gap-3 px-2 md:px-4 py-1 md:py-3">
             {user?.picture ? (
               <img src={user.picture} alt={user.name} className="w-8 h-8 rounded-full" />
             ) : (
@@ -66,7 +66,7 @@ const DashboardLayout = ({ children, user, onLogout }) => {
           <button
             data-testid="sidebar-logout-button"
             onClick={onLogout}
-            className="w-full flex items-center gap-2 px-4 py-2 mt-2 rounded-sm text-sm"
+            className="md:w-full flex items-center gap-2 px-3 md:px-4 py-2 md:mt-2 rounded-sm text-sm"
             style={{ color: 'var(--muted)' }}
           >
             <SignOut size={16} />
@@ -78,7 +78,7 @@ const DashboardLayout = ({ children, user, onLogout }) => {
       {/* Main Content */}
       <div className="flex-1 flex flex-col overflow-hidden">
         {/* Top Bar */}
-        <div className="h-16 border-b flex items-center justify-between px-6" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}>
+        <div className="h-14 md:h-16 border-b flex items-center justify-between px-4 md:px-6" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}>
           <div>
             <h2 className="text-xl font-semibold" style={{ fontFamily: 'Cabinet Grotesk, sans-serif', color: 'var(--text)' }}>
               {navItems.find(item => isActive(item.path))?.label || 'Dashboard'}

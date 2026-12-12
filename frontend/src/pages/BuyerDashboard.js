@@ -1,6 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import DashboardLayout from '../components/DashboardLayout';
+import GuidedFlow from '../components/GuidedFlow';
+import StripeTrace from '../components/StripeTrace';
+import PlanCard from '../components/PlanCard';
 import { TrendUp, Users, CheckCircle, CurrencyDollar, Sparkle, Clock } from '@phosphor-icons/react';
 import { MapContainer, TileLayer, Marker, Popup, Circle } from 'react-leaflet';
 import L from 'leaflet';
@@ -43,6 +46,9 @@ const BuyerDashboard = () => {
   const [billingMsg, setBillingMsg] = useState('');
   const [summary, setSummary] = useState(null);
   const [slaResult, setSlaResult] = useState({});
+  const [summaryState, setSummaryState] = useState('loading');
+  const [contractsState, setContractsState] = useState('loading');
+  const [tick, setTick] = useState(0);
 
   useEffect(() => {
     if (!user) {
@@ -78,7 +84,9 @@ const BuyerDashboard = () => {
   const loadAllRealData = async () => {
     try {
       fetch(`${BACKEND_URL}/api/billing/summary`, { credentials: 'include' })
-        .then(r => r.ok ? r.json() : null).then(d => d && setSummary(d)).catch(() => {});
+        .then(r => r.ok ? r.json() : Promise.reject(new Error(String(r.status))))
+        .then(d => { setSummary(d); setSummaryState('ready'); })
+        .catch(() => setSummaryState('error'));
       const [metricsRes, vendorsRes, activityRes, contractsRes] = await Promise.all([
         fetch(`${BACKEND_URL}/api/metrics/live`, { credentials: 'include' }),
         fetch(`${BACKEND_URL}/api/map/vendors`, { credentials: 'include' }),
@@ -101,9 +109,12 @@ const BuyerDashboard = () => {
         setActivityFeed(activityData.activities);
       }
 
+      setTick((t) => t + 1);
+      if (!contractsRes.ok) setContractsState('error');
       if (contractsRes.ok) {
         const contractsData = await contractsRes.json();
         setContracts(contractsData);
+        setContractsState('ready');
         
         // Get best supplier for first active contract
         const activeContract = contractsData.find(c => c.status === 'bidding');
@@ -118,6 +129,7 @@ const BuyerDashboard = () => {
         }
       }
     } catch (error) {
+      setContractsState('error');
       console.error('Failed to load real data:', error);
     }
   };
@@ -212,7 +224,17 @@ const BuyerDashboard = () => {
 
   return (
     <DashboardLayout user={user} onLogout={handleLogout}>
-      <div className='p-6 space-y-6'>
+      <div className='p-4 sm:p-6 space-y-6 max-w-[1400px]'>
+        <GuidedFlow user={user} contracts={contractsState === 'ready' ? contracts : null} contractsState={contractsState}
+          refreshKey={tick} onSubscribe={startCheckout} />
+
+        <div className='grid grid-cols-1 xl:grid-cols-2 gap-6'>
+          <PlanCard user={user} summary={summary} state={summaryState} onSubscribe={startCheckout} busy={billingBusy}
+            message={billingMsg} onRetry={loadAllRealData} />
+          <StripeTrace contract={contractsState === 'ready' && contracts.length ? [...contracts].sort((x, y) => (y.created_at || '').localeCompare(x.created_at || ''))[0] : null}
+            summary={summary} state={summaryState} subscribed={user?.subscription_status === 'active'} />
+        </div>
+
         {/* LIVE METRICS - REAL DATA ONLY */}
         <div className='grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4'>
           <div className='card p-5' data-testid='metric-total-invites'>
@@ -261,41 +283,6 @@ const BuyerDashboard = () => {
             <div className='text-sm uppercase tracking-wider' style={{ color: 'var(--muted)' }}>
               Avg Bid Price
             </div>
-          </div>
-        </div>
-
-        {/* PLAN AND CREDITS */}
-        <div className='card p-5 flex flex-wrap items-center justify-between gap-4' data-testid='billing-card'>
-          <div className='flex gap-10'>
-            <div>
-              <div className='text-sm uppercase tracking-wider' style={{ color: 'var(--muted)' }}>Plan</div>
-              <div className='text-xl font-bold' style={{ color: 'var(--text)' }} data-testid='plan-name'>
-                {user?.subscription_status === 'active' ? 'Buyer Pro ($99/month)' : 'Free'}
-              </div>
-            </div>
-            <div>
-              <div className='text-sm uppercase tracking-wider' style={{ color: 'var(--muted)' }}>Credits</div>
-              <div className='text-xl font-bold mono' style={{ color: 'var(--text)' }} data-testid='credits-balance'>
-                {summary?.credits ? summary.credits.available_credits : 'n/a'}
-              </div>
-              <div className='text-xs' style={{ color: 'var(--muted)' }}>
-                {summary?.credits ? 'from Stripe' : (summary?.credits_error ? `Stripe: ${summary.credits_error}` : 'subscribe to get credits')}
-              </div>
-            </div>
-          </div>
-          <div className='flex items-center gap-3'>
-            {billingMsg && <span className='text-sm' style={{ color: 'var(--muted)' }}>{billingMsg}</span>}
-            {user?.subscription_status !== 'active' && (
-              <button
-                onClick={startCheckout}
-                disabled={billingBusy}
-                className='px-4 py-2 rounded-xl text-sm font-medium text-white'
-                style={{ backgroundColor: 'var(--primary)', opacity: billingBusy ? 0.6 : 1 }}
-                data-testid='subscribe-button'
-              >
-                {billingBusy ? 'Opening Stripe...' : 'Subscribe: $99/month (test mode)'}
-              </button>
-            )}
           </div>
         </div>
 

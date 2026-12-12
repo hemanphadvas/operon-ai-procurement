@@ -69,7 +69,7 @@ const RoleSelection = () => {
     <div className="min-h-screen bg-white flex items-center justify-center p-8">
       <div className="max-w-4xl w-full">
         <div className="text-center mb-12">
-          <h1 className="text-4xl font-bold mb-4" style={{ fontFamily: 'Cabinet Grotesk, sans-serif' }}>Welcome to VendorLink</h1>
+          <h1 className="text-4xl font-bold mb-4" style={{ fontFamily: 'Cabinet Grotesk, sans-serif' }}>Welcome to Operon</h1>
           <p className="text-lg text-[#52525B]">Choose your role to get started</p>
         </div>
 
