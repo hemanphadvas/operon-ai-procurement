@@ -85,3 +85,10 @@ android-sdk/frontend/node_modules/.cache/default-development/5.pack
 *.env
 *.env.*
 frontend/node_modules/.cache/default-development/0.pack
+
+# Secrets
+.env
+.env.*
+!.env.example
+backend/.env
+frontend/.env

@@ -11,6 +11,9 @@ const SupplierDashboard = () => {
   const [loading, setLoading] = useState(!user);
   const [matches, setMatches] = useState([]);
   const [myBids, setMyBids] = useState([]);
+  const [inbox, setInbox] = useState({ unread: 0, items: [] });
+  const [suggestion, setSuggestion] = useState(null);
+  const [bidError, setBidError] = useState('');
   const [hasProfile, setHasProfile] = useState(false);
   const [showProfileForm, setShowProfileForm] = useState(false);
   const [showBidForm, setShowBidForm] = useState(false);
@@ -18,9 +21,16 @@ const SupplierDashboard = () => {
   const [notificationMode, setNotificationMode] = useState('real-time');
 
   const [profileData, setProfileData] = useState({
-    categories: '',
-    location: '',
+    goods: '',
+    services: '',
+    city: '',
+    region: '',
+    country: '',
+    latitude: '',
+    longitude: '',
     capacity: '',
+    unit_cost: '',
+    margin_pct: '',
     company_name: ''
   });
 
@@ -69,6 +79,7 @@ const SupplierDashboard = () => {
         setHasProfile(true);
         loadMatches();
         loadBids();
+        loadInbox();
         loadNotificationPreferences();
       } else {
         setHasProfile(false);
@@ -92,6 +103,23 @@ const SupplierDashboard = () => {
     } catch (error) {
       console.error('Failed to load matches:', error);
     }
+  };
+
+  const loadInbox = async () => {
+    try {
+      const r = await fetch(`${BACKEND_URL}/api/inbox`, { credentials: 'include' });
+      if (r.ok) setInbox(await r.json());
+    } catch (e) { /* ignore */ }
+  };
+
+  const markRead = async (id) => {
+    await fetch(`${BACKEND_URL}/api/inbox/${id}/read`, { method: 'POST', credentials: 'include' });
+    loadInbox();
+  };
+
+  const getSuggestion = async (contractId) => {
+    const r = await fetch(`${BACKEND_URL}/api/ai/supplier-bid-suggestion/${contractId}`, { credentials: 'include' });
+    if (r.ok) setSuggestion(await r.json());
   };
 
   const loadBids = async () => {
@@ -144,10 +172,19 @@ const SupplierDashboard = () => {
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
-          categories: profileData.categories.split(',').map(c => c.trim()),
-          location: profileData.location,
+          offers: {
+            goods_categories: profileData.goods.split(',').map(c => c.trim()).filter(Boolean),
+            service_categories: profileData.services.split(',').map(c => c.trim()).filter(Boolean)
+          },
+          city: profileData.city,
+          region: profileData.region || null,
+          country: profileData.country,
+          latitude: parseFloat(profileData.latitude),
+          longitude: parseFloat(profileData.longitude),
           capacity: parseInt(profileData.capacity),
-          company_name: profileData.company_name
+          company_name: profileData.company_name,
+          unit_cost: profileData.unit_cost ? parseFloat(profileData.unit_cost) : null,
+          margin_pct: profileData.margin_pct ? parseFloat(profileData.margin_pct) : null
         })
       });
 
@@ -176,10 +213,17 @@ const SupplierDashboard = () => {
         })
       });
 
+      if (!response.ok) {
+        const d = await response.json().catch(() => ({}));
+        setBidError(typeof d.detail === 'string' ? d.detail : 'Bid was not accepted. Check the amount and timeline.');
+        return;
+      }
       if (response.ok) {
+        setBidError('');
         setShowBidForm(false);
         setBidData({ amount: '', timeline: '', notes: '' });
         setSelectedMatch(null);
+        setSuggestion(null);
         loadBids();
       }
     } catch (error) {
@@ -226,7 +270,7 @@ const SupplierDashboard = () => {
           <div className="flex items-center gap-3">
             <Package size={32} weight="bold" className="text-[#002FA7]" />
             <h1 className="text-2xl font-bold text-[#002FA7]" style={{ fontFamily: 'Cabinet Grotesk, sans-serif' }}>
-              VendorLink Supplier
+              Operon Supplier
             </h1>
           </div>
           <div className="flex items-center gap-4">
@@ -269,29 +313,37 @@ const SupplierDashboard = () => {
                 />
               </div>
               <div>
-                <label>Categories (comma-separated)</label>
-                <input
-                  data-testid="profile-categories-input"
-                  type="text"
-                  required
-                  placeholder="e.g., Steel, Electronics, Raw Materials"
-                  value={profileData.categories}
-                  onChange={(e) => setProfileData({ ...profileData, categories: e.target.value })}
-                />
+                <label>Goods categories (comma-separated)</label>
+                <input data-testid="profile-goods-input" type="text" placeholder="e.g., Steel & Metals, Electronics"
+                  value={profileData.goods} onChange={(e) => setProfileData({ ...profileData, goods: e.target.value })} />
+              </div>
+              <div>
+                <label>Service categories (comma-separated)</label>
+                <input data-testid="profile-services-input" type="text" placeholder="e.g., Logistics & Freight"
+                  value={profileData.services} onChange={(e) => setProfileData({ ...profileData, services: e.target.value })} />
+              </div>
+              <div className="grid grid-cols-3 gap-4">
+                <div><label>City</label>
+                  <input data-testid="profile-city-input" required value={profileData.city}
+                    onChange={(e) => setProfileData({ ...profileData, city: e.target.value })} /></div>
+                <div><label>Region</label>
+                  <input data-testid="profile-region-input" value={profileData.region}
+                    onChange={(e) => setProfileData({ ...profileData, region: e.target.value })} /></div>
+                <div><label>Country</label>
+                  <input data-testid="profile-country-input" required value={profileData.country}
+                    onChange={(e) => setProfileData({ ...profileData, country: e.target.value })} /></div>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div><label>Latitude</label>
+                  <input data-testid="profile-lat-input" type="number" step="any" required value={profileData.latitude}
+                    onChange={(e) => setProfileData({ ...profileData, latitude: e.target.value })} /></div>
+                <div><label>Longitude</label>
+                  <input data-testid="profile-lon-input" type="number" step="any" required value={profileData.longitude}
+                    onChange={(e) => setProfileData({ ...profileData, longitude: e.target.value })} /></div>
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div>
-                  <label>Location</label>
-                  <input
-                    data-testid="profile-location-input"
-                    type="text"
-                    required
-                    value={profileData.location}
-                    onChange={(e) => setProfileData({ ...profileData, location: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <label>Capacity (units)</label>
+                  <label>Capacity (units, or hours for services)</label>
                   <input
                     data-testid="profile-capacity-input"
                     type="number"
@@ -299,6 +351,16 @@ const SupplierDashboard = () => {
                     value={profileData.capacity}
                     onChange={(e) => setProfileData({ ...profileData, capacity: e.target.value })}
                   />
+                </div>
+                <div>
+                  <label>Your unit cost, USD per unit or hour (private, optional)</label>
+                  <input data-testid="profile-unit-cost-input" type="number" step="any" min="0" value={profileData.unit_cost}
+                    onChange={(e) => setProfileData({ ...profileData, unit_cost: e.target.value })} />
+                </div>
+                <div>
+                  <label>Target margin % (private, optional)</label>
+                  <input data-testid="profile-margin-input" type="number" step="any" min="0" value={profileData.margin_pct}
+                    onChange={(e) => setProfileData({ ...profileData, margin_pct: e.target.value })} />
                 </div>
               </div>
               <button
@@ -338,6 +400,24 @@ const SupplierDashboard = () => {
               </div>
             </div>
 
+            {/* Inbox */}
+            <div className="bg-white border border-[#E4E4E7] rounded-sm mb-8" data-testid="inbox-panel">
+              <div className="p-6 border-b border-[#E4E4E7]">
+                <h2 className="text-xl font-semibold" style={{ fontFamily: 'Cabinet Grotesk, sans-serif' }}>
+                  Inbox ({inbox.unread} unread)
+                </h2>
+              </div>
+              <div className="p-6 space-y-2 text-sm">
+                {inbox.items.length === 0 && <div style={{ color: 'var(--muted)' }}>No notifications.</div>}
+                {inbox.items.map((n) => (
+                  <div key={n.inbox_id} style={{ fontWeight: n.read ? 400 : 600 }}>
+                    {n.message || n.title}
+                    {!n.read && <button className="underline ml-3 text-xs" onClick={() => markRead(n.inbox_id)}>mark read</button>}
+                  </div>
+                ))}
+              </div>
+            </div>
+
             {/* Matched Contracts */}
             <div className="bg-white border border-[#E4E4E7] rounded-sm mb-8">
               <div className="p-6 border-b border-[#E4E4E7]">
@@ -368,13 +448,17 @@ const SupplierDashboard = () => {
                           <span className={`badge badge-${match.status}`}>{match.status}</span>
                         </td>
                         <td>
-                          <button
-                            data-testid={`submit-bid-button-${match.match_id}`}
-                            onClick={() => startBid(match)}
-                            className="text-[#002FA7] hover:underline text-sm font-medium"
-                          >
-                            Submit Bid
-                          </button>
+                          {myBids.some((b) => b.contract_id === match.contract_id && ['awarded', 'not_selected'].includes(b.status)) ? (
+                            <span className="text-sm text-[#52525B]">Closed</span>
+                          ) : (
+                            <button
+                              data-testid={`submit-bid-button-${match.match_id}`}
+                              onClick={() => startBid(match)}
+                              className="text-[#002FA7] hover:underline text-sm font-medium"
+                            >
+                              Submit Bid
+                            </button>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -397,6 +481,21 @@ const SupplierDashboard = () => {
                   <h2 className="text-2xl font-semibold mb-6" style={{ fontFamily: 'Cabinet Grotesk, sans-serif' }}>
                     Submit Bid for Contract
                   </h2>
+                  <p className="text-sm mb-3" style={{ color: 'var(--muted)' }}>
+                    Your bid is sealed: only a SHA-256 fingerprint is published until the request closes. Nobody, including the buyer, can see the amount before then.
+                  </p>
+                  <button type="button" data-testid="ai-bid-suggestion-button" className="text-sm underline mb-3"
+                    onClick={() => getSuggestion(selectedMatch.contract_id)}>Bid suggestion (your own costs only)</button>
+                  {suggestion && (
+                    <div className="text-sm mb-3 p-3 border border-[#E4E4E7]" data-testid="ai-bid-suggestion-result">
+                      {suggestion.suggestion_total_usd != null && <div>Cost-plus total: ${suggestion.suggestion_total_usd.toLocaleString()}</div>}
+                      {suggestion.public_range && <div>Public range: ${suggestion.public_range.total_low_usd?.toLocaleString()} to ${suggestion.public_range.total_high_usd?.toLocaleString()}</div>}
+                      {suggestion.label && <div className="text-xs mt-1" style={{ color: '#92400E' }}>{suggestion.label}</div>}
+                      {suggestion.ai_text && <div className="mt-1">{suggestion.ai_text}</div>}
+                      <div className="text-xs mt-1">{suggestion.note}</div>
+                    </div>
+                  )}
+                  {bidError && <div className="text-sm mb-3" data-testid="bid-error" style={{ color: '#DC2626' }}>{bidError}</div>}
                   <form onSubmit={handleSubmitBid} className="space-y-4">
                     <div className="grid grid-cols-2 gap-4">
                       <div>
@@ -470,9 +569,9 @@ const SupplierDashboard = () => {
                   <thead>
                     <tr>
                       <th>Contract ID</th>
+                      <th>Fingerprint (SHA-256)</th>
                       <th className="number">Amount</th>
                       <th>Timeline</th>
-                      <th>Notes</th>
                       <th>Status</th>
                     </tr>
                   </thead>
@@ -480,9 +579,9 @@ const SupplierDashboard = () => {
                     {myBids.map((bid) => (
                       <tr key={bid.bid_id} data-testid={`mybid-row-${bid.bid_id}`}>
                         <td className="mono text-xs">{bid.contract_id}</td>
-                        <td className="number mono">${bid.amount.toLocaleString()}</td>
-                        <td>{bid.timeline}</td>
-                        <td className="text-sm">{bid.notes}</td>
+                        <td className="mono text-xs" title={bid.fingerprint}>{bid.fingerprint ? `${bid.fingerprint.slice(0, 16)}...` : ''}</td>
+                        <td className="number mono">{bid.sealed || bid.amount == null ? 'sealed' : `$${Number(bid.amount).toLocaleString()}`}</td>
+                        <td>{bid.sealed ? 'sealed' : bid.timeline}</td>
                         <td>
                           <span className={`badge badge-${bid.status}`}>{bid.status}</span>
                         </td>
